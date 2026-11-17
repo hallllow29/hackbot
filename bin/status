@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# status — one-screen view of where the hunt stands.  Usage: status | status watch
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+
+show() {
+  local prog; prog="$(grep -m1 '^program:' scope.yaml | cut -d'"' -f2)"
+  echo "=============== hackbot status · $(date +%H:%M:%S) ==============="
+  echo "program : $prog"
+  echo "scope   : $(grep -cE '^\s*-\s*"' <<<"$(sed -n '/^in_scope:/,/^out_of_scope:/p' scope.yaml)") in-scope patterns"
+  echo "targets : $(grep -cvE '^\s*(#|$)' targets/predefined.txt 2>/dev/null || echo 0) queued"
+  echo "----------------------------------------------------------------"
+  printf "recon runs     : %s\n" "$(ls findings/recon/*.ranked.md 2>/dev/null | wc -l)"
+  printf "candidates     : %s\n" "$(ls findings/candidates/*.md 2>/dev/null | grep -v NOTHING | wc -l)"
+  printf "VALIDATED bugs : %s\n" "$(ls findings/validated/*.md 2>/dev/null | wc -l)"
+  printf "report drafts  : %s\n" "$(ls findings/reports/*.md 2>/dev/null | wc -l)"
+  echo "----------------------------------------------------------------"
+  echo "latest validated:"
+  ls -t findings/validated/*.md 2>/dev/null | head -5 | sed 's|.*/|   ✓ |;s|\.md$||' || echo "   (none yet)"
+  echo "recent activity :"
+  tail -n 6 logs/autonomous.log 2>/dev/null | sed 's/^/   /' || echo "   (no runs yet)"
+}
+
+if [ "${1:-}" = "watch" ]; then
+  while true; do clear; show; sleep 5; done
+else
+  show
+fi

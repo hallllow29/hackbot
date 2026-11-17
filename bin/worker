@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# worker — route a task to the right engine by tier.
+#
+#   worker cheap "<prompt>"     mechanical grunt work  -> opencode (cheap model)
+#   worker smart "<prompt>"     real reasoning         -> Opus (claude), i.e. me
+#   worker <tier> --file <f>    read the prompt from a file
+#   worker ping                 check the cheap engine (opencode) is set up
+#
+# CHEAP tier shells out to `opencode run` with whatever model you configured.
+# Set the model in env.sh:
+#   WORKER_MODEL   opencode model id as "provider/model"
+#                  (e.g. openrouter/meta-llama/llama-3.1-8b-instruct)
+# Pick/auth providers with:  opencode auth login   /   opencode models
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+
+WORKER_MODEL="${WORKER_MODEL:-}"   # must be set in env.sh once you've picked one
+
+tier="${1:-}"; shift || true
+if [ "${1:-}" = "--file" ]; then prompt="$(cat "$2")"; else prompt="${1:-}"; fi
+
+cheap_call() {
+  local prompt="$1"
+  if ! command -v opencode >/dev/null; then
+    echo "worker: opencode not installed — run the install step." >&2; return 1
+  fi
+  # -m picks the model; run is opencode's headless (non-interactive) mode.
+  # Prepend an instruction so it returns only the result, no agent chatter.
+  local full="Do this mechanical text task and output ONLY the result, no preamble, no tool use unless strictly required:
+
+$prompt"
+  # opencode prints a status header like "> build · <model>" before the answer;
+  # strip that leading header line (and any blank line right after) so callers
+  # get ONLY the model's output.
+  if [ -n "$WORKER_MODEL" ]; then
+    opencode run -m "$WORKER_MODEL" "$full"
+  else
+    opencode run "$full"   # uses opencode's default model
+  fi | sed -E '1{/^> [[:alnum:]]+ · /d}' | sed '1{/^$/d}'
+}
+
+case "$tier" in
+  ping)
+    if ! command -v opencode >/dev/null; then echo "opencode NOT installed"; exit 1; fi
+    echo "opencode: $(opencode --version 2>/dev/null)"
+    echo "configured worker model: ${WORKER_MODEL:-<opencode default>}"
+    echo "available models:"; opencode models 2>/dev/null | head -15 ;;
+  cheap)
+    [ -z "${prompt:-}" ] && { echo "usage: worker cheap \"<prompt>\""; exit 2; }
+    cheap_call "$prompt" ;;
+  smart)
+    [ -z "${prompt:-}" ] && { echo "usage: worker smart \"<prompt>\""; exit 2; }
+    claude -p "$prompt" --model opus \
+      --append-system-prompt "You are a hackbot worker. Obey scope.yaml absolutely." 2>/dev/null ;;
+  *) sed -n '2,16p' "$0"; exit 2 ;;
+esac

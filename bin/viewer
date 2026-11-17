@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# viewer — live local dashboard of the knowledge base (your free `strix view`).
+# Regenerates data.json from the KB every few seconds and serves the dashboard
+# on 127.0.0.1 only.  Usage:  viewer [port]
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+PORT="${1:-8899}"
+DIR="findings/dashboard"
+prog="$(grep -m1 '^program:' scope.yaml | cut -d'"' -f2)"
+printf '{"program":"%s"}\n' "${prog:-hackbot}" > "$DIR/meta.json"
+
+# background refresher: KB -> data.json every 3s
+( while true; do bin/kb json > "$DIR/data.json.tmp" 2>/dev/null && mv "$DIR/data.json.tmp" "$DIR/data.json"; sleep 3; done ) &
+REFRESHER=$!
+trap 'kill $REFRESHER 2>/dev/null' EXIT
+
+echo "hackbot dashboard → http://127.0.0.1:${PORT}/   (Ctrl-C to stop)"
+command -v xdg-open >/dev/null && (sleep 1; xdg-open "http://127.0.0.1:${PORT}/" >/dev/null 2>&1) &
+exec python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$DIR"

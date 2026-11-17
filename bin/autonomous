@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# autonomous — HUMAN-IN-THE-LOOP hunt runner. Stops at every stage boundary and
+# waits for your go/no-go. Nothing exploits, validates, or drafts without you
+# saying yes. Use --yolo to skip the gates (NOT recommended for real targets).
+#
+#   bin/autonomous --once <target>   run the chain on one target (gated)
+#   bin/autonomous                   run over targets/predefined.txt (gated)
+#   bin/autonomous --yolo ...        skip the confirmations
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+TARGETS="targets/predefined.txt"
+HUNT="prompts/hunt.md"
+AUTO=0
+
+ts(){ date +%Y%m%dT%H%M%S; }
+log(){ echo "[$(date +%H:%M:%S)] $*" | tee -a "logs/autonomous.log"; }
+confirm(){ # returns 0 on yes; auto-yes in --yolo
+  [ "$AUTO" = 1 ] && return 0
+  local a; read -r -p "   >>> $1 [y/N] " a </dev/tty || return 1
+  [[ "$a" =~ ^[Yy] ]]
+}
+pause(){ [ "$AUTO" = 1 ] && return 0; read -r -p "   (enter to continue, or Ctrl-C to stop) " _ </dev/tty || true; }
+
+hunt_one() {
+  local target="$1"
+  if ! bin/scope-check "$target" >/dev/null 2>&1; then
+    log "SKIP out-of-scope: $target"; return
+  fi
+  local slug; slug="$(echo "$target" | tr -c 'a-zA-Z0-9' '_' )"
+  echo "================================================================"
+  echo " TARGET: $target"
+  echo "================================================================"
+
+  # --- STAGE 1: recon ------------------------------------------------
+  if confirm "Run recon on $target?"; then
+    bin/recon "$target" 2>&1 | tee "logs/recon_${slug}_$(ts).log"
+    echo; echo " ^ ranked targets above (findings/recon/${target}.ranked.md)"
+    pause
+  else
+    log "skipped recon for $target"; return
+  fi
+
+  # --- STAGE 2: hunt (non-destructive probing only) ------------------
+  if confirm "Let the hunter probe $target for candidates?"; then
+    local prompt; prompt="$(sed "s|{{TARGET}}|$target|g; s|{{SLUG}}|$slug|g" "$HUNT")"
+    log "HUNT $target"
+    claude -p "$prompt" \
+        --append-system-prompt "You are in the hackbot project. Obey scope.yaml absolutely. Non-destructive probing only; produce CANDIDATES, do not finalize anything." \
+        2>&1 | tee "logs/hunt_${slug}_$(ts).log"
+  else
+    log "skipped hunt for $target"; return
+  fi
+
+  # --- STAGE 3: validate (you review candidates first) ---------------
+  local newc; newc=$(ls findings/candidates/ 2>/dev/null | grep -v '^NOTHING' | wc -l)
+  echo; echo " Candidates on disk: $newc  (findings/candidates/)"
+  ls -1 findings/candidates/ 2>/dev/null | grep -v '^NOTHING' | sed 's/^/   - /'
+  if [ "$newc" -gt 0 ] && confirm "Validate these candidates?"; then
+    bin/validate --new 2>&1 | tee "logs/validate_$(ts).log"
+  else
+    log "validation skipped / nothing to validate"; return
+  fi
+
+  # --- STAGE 4: report drafts (never auto-submitted) -----------------
+  local nv; nv=$(ls findings/validated/ 2>/dev/null | wc -l)
+  echo; echo " Validated (PROMOTED): $nv  (findings/validated/)"
+  if [ "$nv" -gt 0 ] && confirm "Draft report(s) for validated findings?"; then
+    bin/report 2>&1 | tee "logs/report_$(ts).log"
+    echo; echo " Drafts in findings/reports/ — REVIEW before you submit anything."
+  fi
+  log "done with $target"
+}
+
+# arg parsing
+mode="file"; one=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yolo) AUTO=1 ;;
+    --once) mode="once"; one="$2"; shift ;;
+    *) one="$1"; mode="once" ;;
+  esac; shift
+done
+
+[ "$AUTO" = 1 ] && echo "!! --yolo: skipping all human checkpoints !!"
+if [ "$mode" = "once" ]; then
+  [ -z "$one" ] && { echo "usage: autonomous --once <target>"; exit 2; }
+  hunt_one "$one"
+else
+  [ -f "$TARGETS" ] || { echo "no $TARGETS"; exit 1; }
+  grep -vE '^\s*(#|$)' "$TARGETS" | while read -r t; do hunt_one "$t"; done
+fi

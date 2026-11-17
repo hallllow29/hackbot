@@ -1,0 +1,38 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(bin/scope-check:*)",
+      "Bash(bin/caido:*)",
+      "Bash(bin/worker:*)",
+      "Bash(bin/kb:*)",
+      "Bash(bin/recon:*)",
+      "Bash(bin/exploit:*)",
+      "Bash(nuclei:*)",
+      "Bash(subfinder:*)",
+      "Bash(httpx:*)",
+      "Bash(nuclei:*)",
+      "Bash(curl:*)",
+      "Bash(jq:*)",
+      "Bash(grep:*)",
+      "Bash(awk:*)",
+      "Bash(sort:*)",
+      "Bash(node:*)",
+      "Read",
+      "Write(findings/**)",
+      "Write(logs/**)",
+      "Glob",
+      "Grep",
+      "mcp__playwright"
+    ],
+    "deny": [
+      "Bash(rm:*)",
+      "Bash(sudo:*)",
+      "Bash(dd:*)",
+      "Bash(mkfs:*)",
+      "Bash(:(){:|:&};:)",
+      "Write(scope.yaml)",
+      "Write(/etc/**)",
+      "Write(~/**)"
+    ]
+  }
+}

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# recon <apex> — enumerate + scope-filter + rank attack surface for one apex.
+# Deterministic enumeration (subfinder/httpx) stays as tools; the FUZZY ranking
+# ("what's worth attacking first") is offloaded to the cheap worker.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+apex="${1:-}"; [ -z "$apex" ] && { echo "usage: recon <apex-domain>"; exit 2; }
+RL="${HACKBOT_RPS:-2}"
+mkdir -p findings/recon
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+
+echo "[recon] subdomain enumeration for $apex"
+subfinder -d "$apex" -silent 2>/dev/null | sort -u > "$tmp/subs.txt"
+printf '%s\n' "$apex" >> "$tmp/subs.txt"       # include the apex itself
+
+echo "[recon] scope-filtering $(wc -l < "$tmp/subs.txt") hosts"
+bin/scope-check - < "$tmp/subs.txt" 2>/dev/null | awk '/^ALLOW/{print $2}' | sort -u > "$tmp/in_scope.txt"
+n=$(wc -l < "$tmp/in_scope.txt")
+if [ "$n" -eq 0 ]; then
+  echo "[recon] nothing in scope for $apex — check scope.yaml"; exit 1
+fi
+echo "[recon] $n in-scope hosts; probing live (rate $RL/s)"
+
+# ProjectDiscovery httpx explicitly (~/.local/bin/httpx is the unrelated Python client).
+HTTPX="${HACKBOT_HTTPX:-$HOME/go/bin/httpx}"
+"$HTTPX" -l "$tmp/in_scope.txt" -silent -rl "$RL" \
+      -http-proxy "http://${CAIDO_PROXY:-127.0.0.1:8080}" \
+      ${HACKBOT_BB_HEADER:+-H "$HACKBOT_BB_HEADER"} \
+      -status-code -title -tech-detect -web-server -json \
+      > "findings/recon/${apex}.jsonl" 2>/dev/null
+
+live=$(wc -l < "findings/recon/${apex}.jsonl")
+echo "[recon] $live live endpoints -> findings/recon/${apex}.jsonl"
+[ "$live" -eq 0 ] && { echo "[recon] no live hosts"; exit 0; }
+
+# --- nuclei pass: safe, non-intrusive templates only, through the proxy -------
+if command -v nuclei >/dev/null; then
+  echo "[recon] nuclei (safe templates, rate $RL/s) — this can take a while"
+  jq -r '.url' "findings/recon/${apex}.jsonl" | sort -u > "$tmp/live_urls.txt"
+  nuclei -l "$tmp/live_urls.txt" -silent -rl "$RL" \
+      -proxy "http://${CAIDO_PROXY:-127.0.0.1:8080}" \
+      ${HACKBOT_BB_HEADER:+-H "$HACKBOT_BB_HEADER"} \
+      -severity low,medium,high,critical \
+      -exclude-tags dos,fuzz,intrusive \
+      -jsonl -o "findings/recon/${apex}.nuclei.jsonl" 2>/dev/null || true
+  nn=$(wc -l < "findings/recon/${apex}.nuclei.jsonl" 2>/dev/null || echo 0)
+  echo "[recon] nuclei flagged $nn signal(s) -> findings/recon/${apex}.nuclei.jsonl"
+  # seed the knowledge base with nuclei hits as leads
+  if [ "${nn:-0}" -gt 0 ]; then
+    while read -r j; do
+      host=$(jq -r '.host // .matched_at' <<<"$j"); url=$(jq -r '.matched_at // .host' <<<"$j")
+      name=$(jq -r '."template-id" // .template' <<<"$j"); sev=$(jq -r '.info.severity // "info"' <<<"$j")
+      bin/scope-check "$host" >/dev/null 2>&1 && \
+        bin/kb add --target "$host" --url "$url" --title "nuclei: $name" --class "nuclei/$sev" --status lead --notes "auto-flagged by nuclei" >/dev/null
+    done < "findings/recon/${apex}.nuclei.jsonl"
+    echo "[recon] seeded nuclei leads into the knowledge base"
+  fi
+fi
+
+# Compact the json so the worker prompt stays small, then let the cheap model rank.
+compact="$(jq -rc '{url:.url,status:.status_code,title:.title,tech:.tech,server:.webserver}' \
+            "findings/recon/${apex}.jsonl" 2>/dev/null | head -120)"
+
+echo "[recon] ranking targets with cheap worker"
+bin/worker cheap "You are triaging bug-bounty recon. Below is one JSON object per live endpoint.
+Output a markdown table ranked MOST interesting first, columns: | url | status | why-interesting | bug-class-to-try |.
+Prioritize: APIs/graphql, auth/login/oauth, admin/internal panels, file upload, anything with odd tech, params, or non-200 that hints at access control. Deprioritize static/cdn/marketing. Max 30 rows. Output ONLY the table.
+
+$compact" > "findings/recon/${apex}.ranked.md"
+
+echo "[recon] ranked target list -> findings/recon/${apex}.ranked.md"
+echo "----------------------------------------------------------------"
+sed -n '1,15p' "findings/recon/${apex}.ranked.md"

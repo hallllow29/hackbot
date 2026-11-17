@@ -1,0 +1,14 @@
+env.sh
+.claude/settings.local.json
+
+findings/
+logs/
+targets/
+scopes/
+strix/
+scope.yaml
+*.pdf
+ywh_export_*.json
+
+exploits/*
+!exploits/_template.py

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# hackbot-panes — Rhynorater-style four-pane manual hacking cockpit.
+# Opens a tmux session with 4 Claude Code panes in the project, each pre-seeded
+# with a role. You drive them; they share the skills and the scope gate.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SESSION="hackbot"
+
+cd "$HERE"
+if ! command -v claude >/dev/null; then echo "claude not on PATH"; exit 1; fi
+
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+  echo "Session '$SESSION' already exists — attaching."
+  exec tmux attach -t "$SESSION"
+fi
+
+# role hints — typed into each pane as the opening message
+R1="Use the recon skill. Map the current target's in-scope surface. Scope-check everything."
+R2="Use the caido-mode + hacking skills. Probe one endpoint at a time with a hypothesis."
+R3="Use the js-analysis skill. Mine client JS for endpoints, params, and secrets."
+R4="You are the scratch/notes pane. Track hypotheses, diffs, and promising leads."
+
+tmux new-session -d -s "$SESSION" -n main -x "$(tput cols)" -y "$(tput lines)"
+tmux split-window -h -t "$SESSION:main"
+tmux split-window -v -t "$SESSION:main.0"
+tmux split-window -v -t "$SESSION:main.1"
+tmux select-layout -t "$SESSION:main" tiled
+
+i=0
+for role in "$R1" "$R2" "$R3" "$R4"; do
+  tmux send-keys -t "$SESSION:main.$i" "cd '$HERE' && claude" C-m
+  # give claude a moment to boot, then seed the role
+  tmux send-keys -t "$SESSION:main.$i" "sleep 3" C-m
+  tmux send-keys -t "$SESSION:main.$i" "$role" C-m
+  i=$((i+1))
+done
+
+tmux select-pane -t "$SESSION:main.0"
+echo "Launched. Attach with:  tmux attach -t $SESSION"
+echo "Set your engagement first:  edit scope.yaml + targets/predefined.txt"
+exec tmux attach -t "$SESSION"

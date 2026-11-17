@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+kb — the hackbot knowledge base. One JSON object per finding in findings/kb.jsonl.
+Every agent reads/writes through here so findings are shared, classified, and chainable.
+
+  kb add --target H --url U --title T --class C [--owasp O] [--cvss VEC] [--status s] [--evidence E]
+  kb list [--status validated] [--severity High]
+  kb get <id>
+  kb set <id> status=validated   (set any field: key=value ...)
+  kb json                        dump the whole KB as a JSON array (for the viewer)
+  kb stats                       counts by severity/status
+CVSS v3.1 base score is computed from the vector automatically.
+"""
+import sys, os, json, re, time
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KB = os.path.join(HERE, "findings", "kb.jsonl")
+
+# --- CVSS v3.1 base score ---------------------------------------------------
+_M = {
+ "AV":{"N":0.85,"A":0.62,"L":0.55,"P":0.2},
+ "AC":{"L":0.77,"H":0.44},
+ "PR":{"N":0.85,"L":0.62,"H":0.27},          # adjusted for S:C below
+ "PR_C":{"N":0.85,"L":0.68,"H":0.5},
+ "UI":{"N":0.85,"R":0.62},
+ "C":{"H":0.56,"L":0.22,"N":0.0},
+ "I":{"H":0.56,"L":0.22,"N":0.0},
+ "A":{"H":0.56,"L":0.22,"N":0.0},
+}
+def cvss_score(vec):
+    try:
+        p=dict(x.split(":") for x in vec.replace("CVSS:3.1/","").split("/") if ":" in x)
+        scope_c = p.get("S")=="C"
+        pr = _M["PR_C"][p["PR"]] if scope_c else _M["PR"][p["PR"]]
+        iss = 1-(1-_M["C"][p["C"]])*(1-_M["I"][p["I"]])*(1-_M["A"][p["A"]])
+        impact = 7.52*(iss-0.029)-3.25*(iss-0.02)**15 if scope_c else 6.42*iss
+        expl = 8.22*_M["AV"][p["AV"]]*_M["AC"][p["AC"]]*pr*_M["UI"][p["UI"]]
+        if impact<=0: return 0.0
+        base = min((1.08*(impact+expl)) if scope_c else (impact+expl),10)
+        import math
+        return math.ceil(base*10)/10
+    except Exception:
+        return None
+def severity(score):
+    if score is None: return "Unknown"
+    return ("Critical" if score>=9 else "High" if score>=7 else
+            "Medium" if score>=4 else "Low" if score>0 else "Info")
+
+def load():
+    if not os.path.exists(KB): return []
+    out=[]
+    for line in open(KB):
+        line=line.strip()
+        if line:
+            try: out.append(json.loads(line))
+            except: pass
+    return out
+def save(rows):
+    os.makedirs(os.path.dirname(KB), exist_ok=True)
+    with open(KB,"w") as f:
+        for r in rows: f.write(json.dumps(r)+"\n")
+def next_id(rows):
+    n=max([int(re.sub(r"\D","",r.get("id","0")) or 0) for r in rows]+[0])+1
+    return f"F-{n:04d}"
+def kv(args):
+    d={}
+    for a in args:
+        if "=" in a: k,v=a.split("=",1); d[k]=v
+    return d
+def flags(args):
+    d={}; i=0
+    while i<len(args):
+        if args[i].startswith("--"):
+            k=args[i][2:]; v=args[i+1] if i+1<len(args) and not args[i+1].startswith("--") else "true"
+            d[k]=v; i+=2
+        else: i+=1
+    return d
+
+def main():
+    if len(sys.argv)<2: print(__doc__); sys.exit(2)
+    cmd=sys.argv[1]; rest=sys.argv[2:]; rows=load()
+
+    if cmd=="add":
+        f=flags(rest)
+        row={"id":next_id(rows),"ts":time.strftime("%Y-%m-%dT%H:%M:%S"),
+             "target":f.get("target",""),"url":f.get("url",""),
+             "title":f.get("title","(untitled)"),"class":f.get("class",""),
+             "owasp":f.get("owasp",""),"cvss":f.get("cvss",""),
+             "status":f.get("status","candidate"),"evidence":f.get("evidence",""),
+             "notes":f.get("notes","")}
+        row["score"]=cvss_score(row["cvss"]) if row["cvss"] else None
+        row["severity"]=severity(row["score"])
+        rows.append(row); save(rows); print(f"added {row['id']} [{row['severity']}] {row['title']}")
+
+    elif cmd=="list":
+        f=flags(rest)
+        for r in rows:
+            if f.get("status") and r.get("status")!=f["status"]: continue
+            if f.get("severity") and r.get("severity")!=f["severity"]: continue
+            print(f"{r['id']}  {r.get('severity','?'):8} {r.get('status','?'):10} {r.get('target',''):28} {r.get('title','')}")
+
+    elif cmd=="get":
+        for r in rows:
+            if r.get("id")==rest[0]: print(json.dumps(r,indent=2))
+
+    elif cmd=="set":
+        idx=rest[0]; changes=kv(rest[1:])
+        for r in rows:
+            if r.get("id")==idx:
+                r.update(changes)
+                if "cvss" in changes:
+                    r["score"]=cvss_score(r["cvss"]); r["severity"]=severity(r["score"])
+                save(rows); print(f"updated {idx}: {changes}"); break
+
+    elif cmd=="json":
+        print(json.dumps(rows,indent=2))
+
+    elif cmd=="stats":
+        from collections import Counter
+        sev=Counter(r.get("severity") for r in rows); st=Counter(r.get("status") for r in rows)
+        print("by severity:", dict(sev)); print("by status  :", dict(st)); print("total      :", len(rows))
+    else:
+        print(__doc__); sys.exit(2)
+
+if __name__=="__main__":
+    main()

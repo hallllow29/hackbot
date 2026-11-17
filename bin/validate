@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# validate — run the adversarial validator over candidate findings.
+#
+#   bin/validate <file>   validate one candidate
+#   bin/validate --all    validate every file in findings/candidates/
+#   bin/validate --new    validate candidates with no matching validated/ file yet
+#
+# Only findings that survive land in findings/validated/ with verdict PROMOTE.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+PROMPT="prompts/validate.md"
+ts(){ date +%Y%m%dT%H%M%S; }
+log(){ echo "[$(date +%H:%M:%S)] $*" | tee -a "logs/validate.log"; }
+
+validate_one() {
+  local cand="$1"
+  [ -f "$cand" ] || { log "no such candidate: $cand"; return; }
+  case "$(basename "$cand")" in NOTHING-*) return;; esac
+  local base; base="$(basename "$cand" .md)"
+  local prompt; prompt="$(sed "s|{{CANDIDATE}}|$cand|g" "$PROMPT")"
+  log "VALIDATE $cand"
+  claude -p "$prompt" \
+      --append-system-prompt "You are the adversarial validator in the hackbot project. Default verdict REJECT. Obey scope.yaml." \
+      > "logs/validate_${base}_$(ts).log" 2>&1
+  if ls "findings/validated/${base}"* >/dev/null 2>&1; then
+    log "PROMOTED: $base"
+  else
+    log "rejected or inconclusive: $base"
+  fi
+}
+
+case "${1:-}" in
+  --all) for f in findings/candidates/*.md; do [ -e "$f" ] && validate_one "$f"; done ;;
+  --new)
+    for f in findings/candidates/*.md; do
+      [ -e "$f" ] || continue
+      b="$(basename "$f" .md)"
+      ls "findings/validated/${b}"* >/dev/null 2>&1 || validate_one "$f"
+    done ;;
+  "" ) echo "usage: validate <file> | --all | --new"; exit 2 ;;
+  *) validate_one "$1" ;;
+esac

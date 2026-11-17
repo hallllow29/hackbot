@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""
+scope-check — the chokepoint every agent must pass a target through.
+
+Usage:
+    scope-check <url-or-host> [more hosts...]
+    echo "https://a.example.com/x" | scope-check -
+
+Exit code 0 and prints "ALLOW <host>" if every given host is in scope.
+Exit code 1 and prints "DENY  <host> (<reason>)" for the first host that is not.
+Designed to be called from skills, prompts, and shell pipelines.
+"""
+import sys, os, fnmatch, re
+
+SCOPE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scope.yaml")
+
+
+def load_scope(path):
+    """Tiny purpose-built parser — no yaml dependency needed."""
+    in_scope, out_scope = [], []
+    section = None
+    with open(path) as f:
+        for raw in f:
+            line = raw.split("#", 1)[0].rstrip()
+            if not line.strip():
+                continue
+            if re.match(r"^in_scope:", line):
+                section = "in"; continue
+            if re.match(r"^out_of_scope:", line):
+                section = "out"; continue
+            if re.match(r"^\w+:", line):          # any other top-level key ends a list
+                section = None; continue
+            m = re.match(r"^\s*-\s*\"?([^\"]+)\"?\s*$", line)
+            if m and section == "in":
+                in_scope.append(m.group(1).strip())
+            elif m and section == "out":
+                out_scope.append(m.group(1).strip())
+    return in_scope, out_scope
+
+
+def host_of(target):
+    t = target.strip()
+    t = re.sub(r"^[a-zA-Z]+://", "", t)   # strip scheme
+    t = t.split("/", 1)[0]                # strip path
+    t = t.split("@", 1)[-1]               # strip userinfo
+    t = t.split(":", 1)[0]                # strip port
+    return t.lower()
+
+
+def matches(host, patterns):
+    for p in patterns:
+        if fnmatch.fnmatch(host, p.lower()):
+            return p
+    return None
+
+
+def check(target, in_scope, out_scope):
+    host = host_of(target)
+    if not host:
+        return False, host, "unparseable"
+    hit = matches(host, out_scope)
+    if hit:
+        return False, host, f"matches out_of_scope '{hit}'"
+    hit = matches(host, in_scope)
+    if hit:
+        return True, host, f"in_scope '{hit}'"
+    return False, host, "no in_scope match (default-deny)"
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("usage: scope-check <url-or-host> [...]  |  echo url | scope-check -", file=sys.stderr)
+        sys.exit(2)
+    in_scope, out_scope = load_scope(SCOPE)
+    if not in_scope:
+        print("DENY  (scope.yaml has no in_scope entries — everything is blocked)", file=sys.stderr)
+        sys.exit(1)
+
+    args = sys.argv[1:]
+    if args == ["-"]:
+        args = [l for l in sys.stdin.read().split() if l]
+
+    all_ok = True
+    for target in args:
+        ok, host, reason = check(target, in_scope, out_scope)
+        if ok:
+            print(f"ALLOW {host}  ({reason})")
+        else:
+            print(f"DENY  {host}  ({reason})")
+            all_ok = False
+    sys.exit(0 if all_ok else 1)
+
+
+if __name__ == "__main__":
+    main()

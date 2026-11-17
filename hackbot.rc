@@ -1,0 +1,50 @@
+# hackbot launcher — sourced from ~/.bashrc
+# Usage:
+#   hackbot            drop into a Claude session wired to the hackbot project (master/orchestrator)
+#   hackbot panes      open the tmux four-pane manual cockpit
+#   hackbot auto [t]   run the autonomous loop (optional single target)
+#   hackbot validate   validate pending candidates
+#   hackbot scope      show the current scope
+HACKBOT_HOME="$HOME/Github/hackbot"
+
+hackbot() {
+  local sub="${1:-chat}"
+  if [ ! -d "$HACKBOT_HOME" ]; then echo "hackbot: $HACKBOT_HOME not found"; return 1; fi
+  cd "$HACKBOT_HOME" || return 1
+  source "$HACKBOT_HOME/env.sh"
+
+  case "$sub" in
+    chat)
+      local sys="You are the MASTER orchestrator of this hackbot bug-bounty setup, operating HUMAN-IN-THE-LOOP. \
+The human is your partner and must be able to track and approve everything. \
+WORKING STYLE: before each action that sends a request to a target, state in one line WHAT you will do and WHY, then do it (tool prompts let the human approve). \
+Before anything state-changing, exploit-y, or that touches another user's data: STOP and ask for explicit approval first. \
+After each step, give a short result and the next proposed step. Think out loud; never batch a long autonomous run without checking in. \
+Rules you never break: obey scope.yaml absolutely (run bin/scope-check before touching any host; DENY means stop); \
+send all target traffic through bin/caido (never curl a target directly); honor the rate limit; \
+no DoS, no destructive writes, no account takeover against real users. \
+Delegate mechanical work to cheap workers (bin/worker cheap); keep exploitation and validation judgment for yourself. \
+You have a GRAPH OF AGENTS: spawn recon-agent (per target), exploit-agent (per lead), validator-agent (per candidate) in parallel; they share findings through the knowledge base (bin/kb). Propose spawning them and wait for my go-ahead before parallel runs. \
+All findings live in the knowledge base (bin/kb add/list/set) with CVSS+OWASP; only status=validated are report-worthy; never imply a report is submitted — the human submits. \
+On start: read scope.yaml and targets/predefined.txt, run bin/kb stats, tell me what's in scope, queued, and already found, propose a first step, and WAIT for my go-ahead."
+      echo "hackbot: scope = $(grep -m1 '^program:' scope.yaml | cut -d'\"' -f2 2>/dev/null)"
+      claude --append-system-prompt "$sys"
+      ;;
+    panes)    exec "$HACKBOT_HOME/bin/hackbot-panes" ;;
+    recon)    shift; "$HACKBOT_HOME/bin/recon" "${1:?usage: hackbot recon <apex>}" ;;
+    auto)     shift; if [ -n "${1:-}" ]; then "$HACKBOT_HOME/bin/autonomous" --once "$1"; else "$HACKBOT_HOME/bin/autonomous"; fi ;;
+    validate) "$HACKBOT_HOME/bin/validate" --new ;;
+    report)   "$HACKBOT_HOME/bin/report" ;;
+    kb)       shift; "$HACKBOT_HOME/bin/kb" "$@" ;;
+    exploit)  shift; "$HACKBOT_HOME/bin/exploit" "$@" ;;
+    viewer)   shift; "$HACKBOT_HOME/bin/viewer" "$@" ;;
+    status)   "$HACKBOT_HOME/bin/status" ;;
+    watch)    "$HACKBOT_HOME/bin/status" watch ;;
+    strix)    shift; "$HACKBOT_HOME/bin/strix-safe" "$@" ;;
+    scope)    sed -n '/^program:/,/^limits:/p' scope.yaml ;;
+    *)        echo "usage: hackbot [chat|panes|recon <apex>|auto [target]|validate|report|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
+  esac
+}
+
+# bash completion for the subcommands
+complete -W "chat panes recon auto validate report kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true

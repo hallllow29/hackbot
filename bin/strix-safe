@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# strix-safe — run Strix with YOUR scope gate in front of it.
+# Strix has no hard host-scope enforcement, so this wrapper:
+#   1. scope-checks every --target / --target-list entry (refuses out-of-scope),
+#   2. always applies a budget + turn cap (override with env),
+#   3. always injects the engagement/scope instruction file + in-scope list.
+#
+#   strix-safe --target https://app.vr.fi
+#   strix-safe --target-list strix/targets.txt          # vets EVERY line first
+#   STRIX_MAX_BUDGET=10 STRIX_MAX_TURNS=200 strix-safe --target https://x.vr.fi
+#
+# Everything after is passed through to strix unchanged.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+
+command -v strix >/dev/null || { echo "strix not installed — see setup."; exit 1; }
+[ -z "${STRIX_LLM:-}" ] && { echo "STRIX_LLM not set (e.g. openrouter/z-ai/glm-5.3)"; exit 1; }
+[ -z "${LLM_API_KEY:-}" ] && { echo "LLM_API_KEY not set"; exit 1; }
+
+MAX_BUDGET="${STRIX_MAX_BUDGET:-10}"     # USD cap per run
+MAX_TURNS="${STRIX_MAX_TURNS:-250}"
+INSTR="$HERE/strix/scope-instructions.md"
+ALLOW="$HERE/strix/in-scope.txt"
+
+# --- collect every target this invocation would hit, and vet it ---
+targets=()
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    --target|-t)       targets+=("${args[$((i+1))]}") ;;
+    --target-list)     while read -r l; do [[ "$l" =~ ^[[:space:]]*(#|$) ]] || targets+=("$l"); done < "${args[$((i+1))]}" ;;
+  esac
+done
+[ ${#targets[@]} -eq 0 ] && { echo "no --target/--target-list given"; exit 2; }
+
+echo "== scope-gating ${#targets[@]} target(s) =="
+bad=0
+for t in "${targets[@]}"; do
+  # only gate network targets (http/host); let local paths and repos pass
+  case "$t" in
+    http*://*|*.*)
+      if bin/scope-check "$t" >/dev/null 2>&1; then
+        echo "  ALLOW $t"
+      else
+        echo "  DENY  $t  <-- OUT OF SCOPE"; bad=1
+      fi ;;
+    *) echo "  pass  $t (non-host target)" ;;
+  esac
+done
+[ "$bad" = 1 ] && { echo "Refusing to launch: at least one target is out of scope. Fix scope.yaml or the target."; exit 1; }
+
+echo "== launching strix (budget \$$MAX_BUDGET, max-turns $MAX_TURNS, model $STRIX_LLM) =="
+exec strix \
+  --max-budget "$MAX_BUDGET" \
+  --max-turns  "$MAX_TURNS" \
+  --instruction-file "$INSTR" \
+  --workspace-file "$ALLOW:in-scope.txt" \
+  "$@"

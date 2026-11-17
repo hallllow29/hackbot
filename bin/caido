@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# caido — thin wrapper so agents can drive the Caido proxy safely.
+#
+#   caido send <url> [curl-args...]   Route a request THROUGH the Caido proxy
+#                                     (so it lands in Caido history/replay).
+#                                     Scope-checked before anything is sent.
+#   caido gql '<graphql>'             POST a GraphQL query to the Caido API.
+#   caido history [limit]             Last N requests from Caido history.
+#   caido up                          Is the proxy/API reachable?
+#
+# Config (env or edit here):
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CAIDO_PROXY="${CAIDO_PROXY:-127.0.0.1:8080}"     # proxy listen addr
+CAIDO_API="${CAIDO_API:-http://127.0.0.1:8080/graphql}"
+CAIDO_TOKEN="${CAIDO_TOKEN:-}"                    # bearer token from Caido UI/API
+RPS="${HACKBOT_RPS:-2}"
+
+scope() { "$HERE/bin/scope-check" "$1" >/dev/null 2>&1; }
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  up)
+    curl -s -m 2 -o /dev/null -w "proxy %{http_code}\n" -x "$CAIDO_PROXY" http://example.com 2>/dev/null \
+      || echo "proxy at $CAIDO_PROXY not reachable"
+    curl -s -m 2 -o /dev/null -w "api   %{http_code}\n" "$CAIDO_API" 2>/dev/null \
+      || echo "api at $CAIDO_API not reachable"
+    ;;
+  send)
+    url="$1"; shift || true
+    if [ -z "$url" ]; then echo "usage: caido send <url> [curl-args]"; exit 2; fi
+    if ! scope "$url"; then
+      echo "BLOCKED: $url is out of scope — refusing to send." >&2
+      "$HERE/bin/scope-check" "$url" >&2
+      exit 1
+    fi
+    sleep "$(awk "BEGIN{print 1/$RPS}")"          # crude rate limit
+    # Program-required identification header (e.g. "X-VR-BB: bugcrowd-varanda")
+    curl -sS -x "$CAIDO_PROXY" --max-time 30 \
+      ${HACKBOT_BB_HEADER:+-H "$HACKBOT_BB_HEADER"} "$@" "$url"
+    ;;
+  gql)
+    q="$1"
+    [ -z "$CAIDO_TOKEN" ] && echo "note: CAIDO_TOKEN unset — API may reject this." >&2
+    curl -sS "$CAIDO_API" \
+      -H "Content-Type: application/json" \
+      ${CAIDO_TOKEN:+-H "Authorization: Bearer $CAIDO_TOKEN"} \
+      -d "$(jq -nc --arg q "$q" '{query:$q}')"
+    ;;
+  history)
+    n="${1:-20}"
+    "$0" gql "query{ requestsByOffset(limit:$n,order:{by:ID,ordering:DESC}){ edges{ node{ id host method path } } } }"
+    ;;
+  *)
+    sed -n '2,20p' "$0"; exit 2;;
+esac

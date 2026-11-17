@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# report — turn validator-PROMOTED findings into submission-ready drafts.
+# The cheap worker does the writing; you review before anything is submitted.
+#
+#   report            draft every validated finding not yet drafted
+#   report <file>     draft one validated finding
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+mkdir -p findings/reports
+
+draft_one() {
+  local f="$1" base out
+  base="$(basename "$f" .md)"
+  out="findings/reports/${base}.md"
+  [ -f "$out" ] && { echo "[report] exists: $out"; return; }
+  echo "[report] drafting $base"
+  bin/worker cheap "Write a professional bug bounty report from the validated finding below.
+Sections: Title, Summary, Severity (with short justification), Affected Asset, Steps to Reproduce (numbered, exact), Proof of Concept (the request/response given), Impact, Remediation.
+Be precise and factual. Do NOT invent steps, impact, or evidence not present below. If a detail is missing, write '[fill in]'. Output ONLY the report in markdown.
+
+--- VALIDATED FINDING ---
+$(cat "$f")" > "$out"
+  echo "[report] -> $out"
+}
+
+if [ -n "${1:-}" ]; then
+  draft_one "$1"
+else
+  shopt -s nullglob
+  files=(findings/validated/*.md)
+  [ ${#files[@]} -eq 0 ] && { echo "[report] no validated findings yet"; exit 0; }
+  for f in "${files[@]}"; do draft_one "$f"; done
+fi
