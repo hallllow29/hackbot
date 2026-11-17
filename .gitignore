@@ -1,14 +1,17 @@
 env.sh
 .claude/settings.local.json
 
-findings/
+findings/*
+!findings/dashboard/
+findings/dashboard/*
+!findings/dashboard/index.html
 logs/
 targets/
 scopes/
 strix/
 scope.yaml
 *.pdf
-ywh_export_*.json
+/*export*.json
 
 exploits/*
 !exploits/_template.py

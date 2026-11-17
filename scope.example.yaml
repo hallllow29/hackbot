@@ -1,0 +1,17 @@
+# Copy to scope.yaml and fill in from the program's policy page, exactly.
+# A host must match in_scope AND no out_of_scope pattern. out_of_scope always wins.
+# Globs: *.example.com matches a.example.com but NOT example.com (list apexes separately).
+
+program: "Example Program"
+policy_url: "https://example.com/security"
+
+in_scope:
+  - "*.example.com"
+  - "example.com"
+
+out_of_scope:
+  - "status.example.com"
+  - "*.cdn.example.com"
+
+limits:
+  rps: 1

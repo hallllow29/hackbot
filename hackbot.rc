@@ -5,7 +5,7 @@
 #   hackbot auto [t]   run the autonomous loop (optional single target)
 #   hackbot validate   validate pending candidates
 #   hackbot scope      show the current scope
-HACKBOT_HOME="$HOME/Github/hackbot"
+HACKBOT_HOME="${HACKBOT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 
 hackbot() {
   local sub="${1:-chat}"

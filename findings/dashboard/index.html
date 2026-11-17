@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>hackbot</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --mut:#8b949e;
+    --crit:#f85149; --high:#ff7b45; --med:#d29922; --low:#3fb950; --info:#58a6ff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+  header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+  h1{font-size:16px;margin:0;letter-spacing:.5px}
+  h1 span{color:var(--info)}
+  .meta{color:var(--mut);font-size:12px}
+  .wrap{padding:16px 20px;max-width:1200px;margin:0 auto}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:18px}
+  .tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+  .tile .n{font-size:26px;font-weight:600}
+  .tile .l{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+  .tile.crit .n{color:var(--crit)} .tile.high .n{color:var(--high)}
+  .tile.med .n{color:var(--med)} .tile.low .n{color:var(--low)} .tile.info .n{color:var(--info)}
+  table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:top}
+  th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+  tr:last-child td{border-bottom:none}
+  .badge{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11px;font-weight:600}
+  .b-Critical{background:rgba(248,81,73,.15);color:var(--crit)} .b-High{background:rgba(255,123,69,.15);color:var(--high)}
+  .b-Medium{background:rgba(210,153,34,.15);color:var(--med)} .b-Low{background:rgba(63,185,80,.15);color:var(--low)}
+  .b-Info,.b-Unknown{background:rgba(88,166,255,.12);color:var(--info)}
+  .st{color:var(--mut);font-size:12px}
+  .st.validated{color:var(--low)} .st.candidate{color:var(--med)} .st.rejected{color:var(--mut);text-decoration:line-through} .st.lead{color:var(--info)}
+  .filters{margin-bottom:12px;display:flex;gap:6px;flex-wrap:wrap}
+  .filters button{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit;font-size:12px}
+  .filters button.on{border-color:var(--info);color:var(--info)}
+  .empty{color:var(--mut);padding:24px;text-align:center}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--low);margin-right:6px;animation:p 1.6s infinite}
+  @keyframes p{0%,100%{opacity:1}50%{opacity:.3}}
+</style>
+</head>
+<body>
+<header>
+  <h1>hack<span>bot</span> · live</h1>
+  <div class="meta"><span class="dot"></span><span id="prog">loading…</span> · updated <span id="upd">—</span></div>
+</header>
+<div class="wrap">
+  <div class="tiles" id="tiles"></div>
+  <div class="filters" id="filters"></div>
+  <table>
+    <thead><tr><th>id</th><th>sev</th><th>status</th><th>target</th><th>finding</th><th>class / OWASP</th><th>score</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<script>
+let FILTER="all";
+const SEV=["Critical","High","Medium","Low","Info"];
+async function load(){
+  let data=[];
+  try{ data=await (await fetch("data.json?"+Date.now())).json(); }catch(e){}
+  document.getElementById("upd").textContent=new Date().toLocaleTimeString();
+  // tiles
+  const bySev=Object.fromEntries(SEV.map(s=>[s,0]));
+  let validated=0;
+  data.forEach(d=>{ if(bySev[d.severity]!==undefined)bySev[d.severity]++; if(d.status==="validated")validated++; });
+  document.getElementById("tiles").innerHTML=
+    `<div class="tile"><div class="n">${data.length}</div><div class="l">findings</div></div>`+
+    `<div class="tile low"><div class="n">${validated}</div><div class="l">validated</div></div>`+
+    SEV.map(s=>`<div class="tile ${s.toLowerCase()}"><div class="n">${bySev[s]}</div><div class="l">${s}</div></div>`).join("");
+  // filters
+  const opts=["all","validated","candidate","lead","rejected"];
+  document.getElementById("filters").innerHTML=opts.map(o=>
+    `<button class="${o===FILTER?'on':''}" onclick="FILTER='${o}';load()">${o}</button>`).join("");
+  // rows
+  const sevRank={Critical:0,High:1,Medium:2,Low:3,Info:4,Unknown:5};
+  let rows=data.filter(d=>FILTER==="all"||d.status===FILTER)
+               .sort((a,b)=>(sevRank[a.severity]??9)-(sevRank[b.severity]??9));
+  document.getElementById("rows").innerHTML = rows.length? rows.map(d=>`
+    <tr>
+      <td>${d.id||""}</td>
+      <td><span class="badge b-${d.severity||'Unknown'}">${d.severity||'?'}</span></td>
+      <td><span class="st ${d.status||''}">${d.status||''}</span></td>
+      <td>${esc(d.target||'')}</td>
+      <td>${esc(d.title||'')}</td>
+      <td>${esc(d.class||'')}${d.owasp?'<br><span class="meta">'+esc(d.owasp)+'</span>':''}</td>
+      <td>${d.score??''}</td>
+    </tr>`).join("") : `<tr><td colspan="7" class="empty">no findings yet — run a hunt</td></tr>`;
+}
+function esc(s){return (s+"").replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+fetch("meta.json?"+Date.now()).then(r=>r.json()).then(m=>document.getElementById("prog").textContent=m.program||"hackbot").catch(()=>{});
+load(); setInterval(load,3000);
+</script>
+</body>
+</html>

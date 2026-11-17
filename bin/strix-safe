@@ -5,9 +5,9 @@
 #   2. always applies a budget + turn cap (override with env),
 #   3. always injects the engagement/scope instruction file + in-scope list.
 #
-#   strix-safe --target https://app.vr.fi
+#   strix-safe --target https://app.example.com
 #   strix-safe --target-list strix/targets.txt          # vets EVERY line first
-#   STRIX_MAX_BUDGET=10 STRIX_MAX_TURNS=200 strix-safe --target https://x.vr.fi
+#   STRIX_MAX_BUDGET=10 STRIX_MAX_TURNS=200 strix-safe --target https://api.example.com
 #
 # Everything after is passed through to strix unchanged.
 set -uo pipefail
