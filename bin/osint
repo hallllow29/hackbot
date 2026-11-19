@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# osint — deep passive recon from public sources most setups skip.
+# Pulls certificate-transparency subdomains (crt.sh) and historical URLs
+# (Wayback/CDX), scope-filters everything, and seeds recon + the KB.
+#
+#   osint <apex>            crt.sh + wayback for one apex (scope-filtered)
+#   osint subs <apex>       just cert-transparency subdomains
+#   osint urls <apex>       just historical URLs (params are gold)
+#
+# Pure curl+jq — no extra tools required. Nothing out of scope is kept.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+apex="${2:-${1:-}}"; mode="${1:-all}"
+[ "$mode" = "$apex" ] && mode="all"
+[ -z "$apex" ] && { echo "usage: osint [subs|urls] <apex>"; exit 2; }
+mkdir -p findings/osint
+UA="hackbot-recon"
+
+crt() {
+  echo "[osint] crt.sh certificate transparency for $apex" >&2
+  curl -sS --max-time 40 -A "$UA" "https://crt.sh/?q=%25.${apex}&output=json" \
+    | jq -r '.[].name_value' 2>/dev/null | tr '[:upper:]' '[:lower:]' \
+    | sed 's/^\*\.//' | sort -u \
+    | bin/scope-check - 2>/dev/null | awk '/^ALLOW/{print $2}' | sort -u
+}
+
+wayback() {
+  echo "[osint] wayback/CDX historical URLs for $apex" >&2
+  curl -sS --max-time 60 -A "$UA" \
+    "http://web.archive.org/cdx/search/cdx?url=*.${apex}/*&output=text&fl=original&collapse=urlkey&limit=20000" \
+    | awk 'NF' | sort -u \
+    | bin/scope-check - 2>/dev/null >/dev/null  # (scope-check hosts below)
+}
+
+case "$mode" in
+  subs)
+    crt | tee "findings/osint/${apex}.crt.txt"
+    echo "[osint] $(wc -l < "findings/osint/${apex}.crt.txt") in-scope subdomains -> findings/osint/${apex}.crt.txt" >&2 ;;
+  urls)
+    # keep only URLs whose host is in scope
+    curl -sS --max-time 60 -A "$UA" \
+      "http://web.archive.org/cdx/search/cdx?url=*.${apex}/*&output=text&fl=original&collapse=urlkey&limit=20000" \
+      2>/dev/null | awk 'NF' | sort -u > "findings/osint/${apex}.wayback.raw"
+    : > "findings/osint/${apex}.wayback.txt"
+    while read -r u; do
+      bin/scope-check "$u" >/dev/null 2>&1 && echo "$u" >> "findings/osint/${apex}.wayback.txt"
+    done < "findings/osint/${apex}.wayback.raw"
+    # surface the interesting ones (params, api, upload, redirect, tokens)
+    grep -iE '\?|/api/|/graphql|upload|redirect|token|key=|file=|url=|debug|admin' \
+      "findings/osint/${apex}.wayback.txt" | sort -u > "findings/osint/${apex}.wayback.interesting.txt" || true
+    echo "[osint] $(wc -l < "findings/osint/${apex}.wayback.txt") in-scope historical URLs; $(wc -l < "findings/osint/${apex}.wayback.interesting.txt" 2>/dev/null || echo 0) interesting -> findings/osint/${apex}.wayback.interesting.txt" >&2
+    head -25 "findings/osint/${apex}.wayback.interesting.txt" 2>/dev/null ;;
+  all)
+    "$0" subs "$apex"; echo "---"; "$0" urls "$apex" ;;
+esac

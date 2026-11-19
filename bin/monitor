@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# monitor — be first. Periodically re-discover a program's assets, diff against
+# the last snapshot, and surface what's NEW. New subdomains/deploys are fresh
+# attack surface — getting there first is how hunters win the dup race.
+#
+#   monitor <apex>          one pass: diff current assets vs baseline, show NEW
+#   monitor <apex> --recon  also auto-run recon on any NEW in-scope hosts
+#   monitor all             run over every apex in targets/apexes.txt
+#   monitor <apex> --loop N  repeat every N seconds (default 3600)
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+mkdir -p findings/monitor
+ts(){ date +%Y-%m-%dT%H:%M; }
+
+snapshot() { # passive asset discovery for one apex -> stdout (in-scope only)
+  local apex="$1"
+  { subfinder -d "$apex" -silent 2>/dev/null; bin/osint subs "$apex" 2>/dev/null; } \
+    | sort -u | bin/scope-check - 2>/dev/null | awk '/^ALLOW/{print $2}' | sort -u
+}
+
+pass() {
+  local apex="$1" dorecon="$2"
+  local base="findings/monitor/${apex}.assets"
+  local cur; cur="$(mktemp)"
+  snapshot "$apex" > "$cur"
+  if [ ! -f "$base" ]; then
+    cp "$cur" "$base"
+    echo "[monitor $(ts)] $apex baseline established: $(wc -l < "$base") assets"
+    rm -f "$cur"; return
+  fi
+  local new; new="$(comm -13 "$base" "$cur")"
+  if [ -n "$new" ]; then
+    echo "========================================================"
+    echo "[monitor $(ts)] NEW ASSETS on $apex:"
+    echo "$new" | sed 's/^/   + /'
+    echo "$new" | sed "s/^/$(ts) /" >> "findings/monitor/${apex}.newlog"
+    echo "========================================================"
+    # merge into baseline
+    sort -u "$base" "$cur" -o "$base"
+    if [ "$dorecon" = "--recon" ]; then
+      echo "$new" | while read -r h; do [ -n "$h" ] && echo "[monitor] recon on NEW $h" && bin/recon "$h" >/dev/null 2>&1; done
+    fi
+  else
+    echo "[monitor $(ts)] $apex: no change ($(wc -l < "$base") assets)"
+  fi
+  rm -f "$cur"
+}
+
+apex="${1:-}"; [ -z "$apex" ] && { echo "usage: monitor <apex> [--recon] | monitor all | monitor <apex> --loop [N]"; exit 2; }
+opt="${2:-}"; arg="${3:-}"
+
+if [ "$apex" = "all" ]; then
+  [ -f targets/apexes.txt ] || { echo "need targets/apexes.txt (one apex per line)"; exit 1; }
+  grep -vE '^\s*(#|$)' targets/apexes.txt | while read -r a; do pass "$a" "$opt"; done
+elif [ "$opt" = "--loop" ]; then
+  N="${arg:-3600}"
+  while true; do pass "$apex" "${4:-}"; echo "[monitor] sleeping ${N}s"; sleep "$N"; done
+else
+  pass "$apex" "$opt"
+fi

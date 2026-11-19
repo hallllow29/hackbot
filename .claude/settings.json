@@ -25,7 +25,12 @@
       "mcp__playwright",
       "Bash(bin/poc:*)",
       "Bash(bin/viewer:*)",
-      "Bash(bin/report:*)"
+      "Bash(bin/report:*)",
+      "Bash(bin/osint:*)",
+      "Bash(bin/secrets:*)",
+      "Bash(bin/monitor:*)",
+      "Bash(trufflehog:*)",
+      "Bash(dnsx:*)"
     ],
     "deny": [
       "Bash(rm:*)",
