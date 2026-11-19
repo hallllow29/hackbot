@@ -50,6 +50,12 @@ those two failure modes:
 | **Model tiering** | `bin/worker`: mechanical work (ranking, report drafting) goes to a cheap model via opencode; reasoning stays on Claude. |
 | **Human-in-the-loop** | The autonomous runner stops at every stage for a go/no-go. `--yolo` exists, but is not meant for real targets. |
 | **Guarded PoCs** | `bin/exploit` only runs scripts under `exploits/`, scope-checks every URL in them and forces traffic through Caido. |
+| **Triager-ready PoCs** | `bin/poc` builds a self-contained package per finding (browser HTML + stdlib-only Python + README) that reproduces on any OS with no tools; credentials go in a git-ignored config, never in the report. |
+| **Deep OSINT** | `bin/osint` pulls certificate-transparency subdomains (crt.sh) and historical URLs (Wayback), scope-filtered — surfaces forgotten/dev hosts and archived parameters. |
+| **Secrets hunting** | `bin/secrets` runs trufflehog plus a high-signal regex sweep over collected JS/responses/recon; verified hits auto-seed the KB. |
+| **Asset monitoring** | `bin/monitor` re-discovers assets over time and alerts on new subdomains — fresh attack surface, fewer duplicates, first to report. |
+| **Persistence** | `prompts/persistence.md` keeps the hunt working the (endpoint × bug-class) matrix until you stop it — no "that's enough for today". |
+| **Program memory** | `knowledge/<program>.md` records stack, what worked, dead ends and the reported list, so the bot improves per program and dedups before resubmitting. |
 | **Strix wrapper** | `bin/strix-safe` puts the scope gate, a USD budget and a turn cap in front of Strix. |
 | **Dashboard** | `bin/viewer` serves a live view of the knowledge base on `127.0.0.1`. |
 
@@ -73,8 +79,9 @@ those two failure modes:
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude` on `PATH`)
 - [Caido](https://caido.io) running on `127.0.0.1:8080`
-- ProjectDiscovery `subfinder`, `httpx` and `nuclei`
+- ProjectDiscovery `subfinder`, `httpx`, `nuclei` and `dnsx`
 - `python3`, `curl`, `jq`, `tmux`, `node`/`npx` (Playwright MCP for browser-based validation)
+- `trufflehog` for the secrets scanner (regex sweep works without it)
 - Optional: [opencode](https://opencode.ai) for the cheap worker tier, [Strix](https://github.com/usestrix/strix)
 
 ## Setup
@@ -101,11 +108,15 @@ source /path/to/hackbot/hackbot.rc
 ## Usage
 
 ```
-hackbot               orchestrator session: reads scope, KB and queue, proposes a plan, waits for you
+hackbot               orchestrator session: reads scope, KB, program memory and queue, proposes a plan, waits for you
 hackbot panes         tmux cockpit with four Claude panes: recon, hacking + Caido, JS analysis, notes
 hackbot recon <apex>  enumerate, scope-filter and rank attack surface for one apex
+hackbot osint <apex>  deep passive recon: crt.sh subdomains + Wayback URLs, scope-filtered
+hackbot secrets       trufflehog + regex sweep for leaked keys/tokens in collected data
+hackbot monitor <apex> diff assets vs the last snapshot and surface NEW ones (add --recon to auto-recon them)
 hackbot auto [host]   gated hunt over targets/predefined.txt, or one host
 hackbot validate      run the validator over new candidates
+hackbot poc <F-ID>    build a triager-ready PoC package for a finding
 hackbot report        draft reports for validated findings
 hackbot kb <args>     query or update the knowledge base
 hackbot exploit <poc> run a PoC from exploits/ through the gate and the proxy
@@ -118,11 +129,15 @@ hackbot scope         print the current scope
 ### A typical run
 
 ```bash
-hackbot recon example.com                       # surface -> findings/recon/
+hackbot osint example.com                       # crt.sh + Wayback -> forgotten hosts & archived params
+hackbot recon example.com                       # live surface, ranked -> findings/recon/
+hackbot secrets                                 # leaked keys in collected JS/responses -> KB
 hackbot auto app.example.com                    # hunt, stopping for approval at each stage
 hackbot validate                                # try to disprove each candidate
 kb list --status validated                      # what survived
+hackbot poc F-0003                              # triager-ready PoC package
 hackbot report                                  # drafts in findings/reports/, you review and submit
+hackbot monitor example.com --loop 3600         # keep watching for new assets (run in a side pane)
 ```
 
 ### Knowledge base
@@ -143,13 +158,42 @@ kb stats
 | `exploit-agent` | Opus | Takes one lead and tests one hypothesis at a time, non-destructively, through the proxy. |
 | `validator-agent` | Opus | Reproduces a candidate from scratch and tries to prove it is a false positive. Uses the browser for XSS/DOM proof. |
 
+The `validator-agent` also builds a triager-ready PoC (`bin/poc`) on every promotion.
+
+**Recon skills**
+
 | Skill | Purpose |
 |---|---|
 | `recon` | Scope-gated surface mapping with subfinder and httpx. |
-| `caido-mode` | Send and replay through the proxy: baseline first, then tamper. |
-| `hacking` | One-hypothesis-at-a-time methodology for IDOR/BOLA, access control, injection, SSRF, auth and business logic. |
+| `deep-recon` | crt.sh, Wayback, leaked secrets, forgotten dev/staging hosts, archived params. |
+| `api-recon` | REST/OpenAPI/Swagger, GraphQL introspection + field mining, gRPC, Postman. |
+| `content-discovery` | Hidden paths, parameters, vhosts, backups and debug surfaces. |
 | `js-analysis` | Mines client-side JavaScript for endpoints, parameters and secrets. |
+| `protocol-analysis` | Protobuf/gRPC, WebSockets, JWT/JWS/JWE, SAML, serialized blobs, MessagePack. |
+
+**Exploit skills**
+
+| Skill | Purpose |
+|---|---|
+| `access-control` | IDOR/BOLA, function-level authz, privilege escalation, tenant isolation. |
+| `injection` | SQL/NoSQL, command, SSTI, XSS, XXE, CRLF/header. |
+| `ssrf-cloud` | SSRF, cloud metadata (IMDS), internal access and cloud misconfig. |
+| `auth-attacks` | Login, reset, MFA, JWT, session and OAuth/SSO flaws. |
+| `business-logic` | Race conditions, value tampering, workflow/limit bypass. |
+| `chaining` | Combine findings into a higher-impact chain (where the big payouts are). |
+
+**Support skills**
+
+| Skill | Purpose |
+|---|---|
+| `caido-mode` | Send and replay through the proxy: baseline first, then tamper. |
 | `validator` | The checklist a candidate must pass before promotion. |
+| `poc-writer` | Complete a cross-platform, credential-safe PoC for a validated finding. |
+| `program-memory` | Read and maintain `knowledge/<program>.md`; dedup before resubmitting. |
+| `hacking` | Legacy one-hypothesis methodology (superseded by the exploit specialists). |
+
+Persistence is governed by `prompts/persistence.md`: the hunt never stops on its
+own — it works the (endpoint × bug-class) matrix until you say stop.
 
 ## Layout
 
@@ -159,8 +203,12 @@ bin/
   caido           proxy send / GraphQL / history, scope-checked and rate-limited
   kb              knowledge base + CVSS v3.1 calculator
   recon           enumeration and ranking for one apex
+  osint           crt.sh + Wayback passive recon, scope-filtered
+  secrets         trufflehog + regex secrets scanner
+  monitor         asset-diff monitoring (be first to new surface)
   autonomous      gated hunt runner
   validate        adversarial validator runner
+  poc             triager-ready PoC package builder
   report          report drafting for validated findings
   exploit         guarded PoC runner
   worker          routes tasks to the cheap or smart model tier
@@ -169,11 +217,15 @@ bin/
   hackbot-panes   tmux four-pane cockpit
 .claude/
   agents/         recon, exploit and validator subagents
-  skills/         recon, caido-mode, hacking, js-analysis, validator
+  skills/         recon/deep-recon/api-recon/content-discovery/js-analysis/protocol-analysis,
+                  access-control/injection/ssrf-cloud/auth-attacks/business-logic/chaining,
+                  caido-mode/validator/poc-writer/program-memory/hacking
   settings.json   tool allow/deny list
-prompts/          headless prompts for hunt and validate
+prompts/          headless prompts: hunt, validate, persistence
+knowledge/        per-program memory (_TEMPLATE.md to start from)
 exploits/         PoC scripts (_template.py to start from)
-findings/         kb.jsonl, candidates/, validated/, reports/, dashboard/  (git-ignored)
+poc/              generated triager-ready PoC packages (git-ignored)
+findings/         kb.jsonl, candidates/, validated/, reports/, osint/, secrets/, dashboard/  (git-ignored)
 scope.yaml        authoritative scope (git-ignored; see scope.example.yaml)
 env.sh            local config and secrets (git-ignored; see env.example.sh)
 ```
