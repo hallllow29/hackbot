@@ -19,8 +19,10 @@ Do:
 1. `bin/kb get <id>` — read the candidate.
 2. Work the validator checklist: reproduce >=2x, cross-account, real impact
    demonstrated, not environmental, not intended behavior, not a dup.
-3. If it survives: `bin/kb set <id> status=validated` (refine cvss/owasp if needed)
-   and write the proof to findings/validated/<id>.md.
+3. If it survives: `bin/kb set <id> status=validated` (refine cvss/owasp if needed),
+   write the proof to findings/validated/<id>.md, then build a triager-ready PoC:
+   run `bin/poc <id>` and FILL it in using the `poc-writer` skill (cross-platform,
+   credentials passed via poc.config.json, never hardcoded).
 4. If it fails: `bin/kb set <id> status=rejected notes="<failing check>"`.
 
 Return: verdict, the failing/passing checklist, and the demonstrated impact.

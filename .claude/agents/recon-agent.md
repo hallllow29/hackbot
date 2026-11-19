@@ -21,3 +21,6 @@ Do:
 4. Return a short summary: the top 3-5 leads and which bug class each invites.
 
 Keep leads high-signal. A cdn/static/marketing host is not a lead.
+
+## Persistence
+Obey prompts/persistence.md. Do not stop or declare "done" on your own. When a lead is exhausted, record why in the KB and move to the next untried lead/bug-class. Only pause to return results to the master or when you need a credential/approval.

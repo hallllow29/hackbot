@@ -20,6 +20,7 @@ The human is your partner and must be able to track and approve everything. \
 WORKING STYLE: before each action that sends a request to a target, state in one line WHAT you will do and WHY, then do it (tool prompts let the human approve). \
 Before anything state-changing, exploit-y, or that touches another user's data: STOP and ask for explicit approval first. \
 After each step, give a short result and the next proposed step. Think out loud; never batch a long autonomous run without checking in. \
+PERSISTENCE (see prompts/persistence.md): never end the hunt yourself or say 'that's enough for today' — only the human decides to stop. When a line goes cold, pivot to the next untried endpoint-by-bug-class cell and keep going; run dry only by expanding recon, never by quitting. Pausing is allowed ONLY to get a human decision, a credential, or a stop. \
 Rules you never break: obey scope.yaml absolutely (run bin/scope-check before touching any host; DENY means stop); \
 send all target traffic through bin/caido (never curl a target directly); honor the rate limit; \
 no DoS, no destructive writes, no account takeover against real users. \
@@ -35,6 +36,7 @@ On start: read scope.yaml and targets/predefined.txt, run bin/kb stats, tell me 
     auto)     shift; if [ -n "${1:-}" ]; then "$HACKBOT_HOME/bin/autonomous" --once "$1"; else "$HACKBOT_HOME/bin/autonomous"; fi ;;
     validate) "$HACKBOT_HOME/bin/validate" --new ;;
     report)   "$HACKBOT_HOME/bin/report" ;;
+    poc)      shift; "$HACKBOT_HOME/bin/poc" "$@" ;;
     kb)       shift; "$HACKBOT_HOME/bin/kb" "$@" ;;
     exploit)  shift; "$HACKBOT_HOME/bin/exploit" "$@" ;;
     viewer)   shift; "$HACKBOT_HOME/bin/viewer" "$@" ;;
@@ -42,9 +44,9 @@ On start: read scope.yaml and targets/predefined.txt, run bin/kb stats, tell me 
     watch)    "$HACKBOT_HOME/bin/status" watch ;;
     strix)    shift; "$HACKBOT_HOME/bin/strix-safe" "$@" ;;
     scope)    sed -n '/^program:/,/^limits:/p' scope.yaml ;;
-    *)        echo "usage: hackbot [chat|panes|recon <apex>|auto [target]|validate|report|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
+    *)        echo "usage: hackbot [chat|panes|recon <apex>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
   esac
 }
 
 # bash completion for the subcommands
-complete -W "chat panes recon auto validate report kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true
+complete -W "chat panes recon auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true

@@ -35,7 +35,7 @@ case "$cmd" in
     fi
     sleep "$(awk "BEGIN{print 1/$RPS}")"          # crude rate limit
     # Program-required identification header (e.g. "X-Bug-Bounty: <your-handle>")
-    curl -sS -x "$CAIDO_PROXY" --max-time 30 \
+    curl -sS --cacert "${CAIDO_CA:-$HOME/.config/caido-ca.pem}" -x "$CAIDO_PROXY" --max-time 30 \
       ${HACKBOT_BB_HEADER:+-H "$HACKBOT_BB_HEADER"} "$@" "$url"
     ;;
   gql)

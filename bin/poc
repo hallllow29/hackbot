@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# poc — scaffold a TRIAGER-READY proof-of-concept package for a KB finding.
+# Produces poc/<ID>/ with three ways to run it, so a triager on ANY OS with no
+# tooling can reproduce it, and credentials are passed cleanly (never hardcoded):
+#
+#   index.html      self-contained browser PoC — open it, paste creds, click Run
+#   poc.py          cross-platform, Python STDLIB ONLY (no pip) — reads config
+#   poc.config.json credentials/targets the triager (or you) fill in — gitignored
+#   README.txt      dead-simple steps for Windows / macOS / Linux
+#
+#   bin/poc <F-ID>            scaffold from a knowledge-base finding
+#   bin/poc <F-ID> --force    overwrite existing package
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+ID="${1:-}"; [ -z "$ID" ] && { echo "usage: poc <F-ID>"; exit 2; }
+force="${2:-}"
+
+row="$(bin/kb get "$ID" 2>/dev/null)"
+[ -z "$row" ] && { echo "poc: no KB finding '$ID' (bin/kb list)"; exit 1; }
+get(){ python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" <<<"$row"; }
+TITLE="$(get title)"; TARGET="$(get target)"; URL="$(get url)"; CLASS="$(get class)"
+SEV="$(get severity)"; OWASP="$(get owasp)"
+BASE="https://${TARGET}"
+
+dir="poc/$ID"
+[ -d "$dir" ] && [ "$force" != "--force" ] && { echo "poc/$ID exists (use --force)"; exit 1; }
+mkdir -p "$dir"
+
+# ---- poc.config.json : where credentials go (NOT committed, NOT in the report) ----
+cat > "$dir/poc.config.json" <<JSON
+{
+  "base_url": "${BASE}",
+  "target_url": "${URL}",
+  "_comment": "Fill the fields the PoC needs, then run. Leave unused fields blank.",
+  "attacker": { "username": "", "password": "", "token": "", "cookie": "" },
+  "victim":   { "username": "", "password": "", "token": "", "cookie": "", "object_id": "" }
+}
+JSON
+
+# ---- poc.py : stdlib-only, runs on Win/mac/Linux with just Python 3 ----
+cat > "$dir/poc.py" <<'PY'
+#!/usr/bin/env python3
+"""
+Proof of concept — runs with ONLY the Python standard library (no pip installs).
+Windows / macOS / Linux.  Usage:
+    1) edit poc.config.json (credentials / ids)
+    2) python poc.py        (or: python3 poc.py  /  py poc.py on Windows)
+It prints a clear [VULNERABLE] / [NOT REPRODUCED] verdict with evidence.
+"""
+import json, os, sys, ssl, urllib.request, urllib.error
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CFG  = json.load(open(os.path.join(HERE, "poc.config.json")))
+CTX  = ssl.create_default_context()  # normal TLS validation
+
+def req(method, url, headers=None, body=None):
+    """Minimal HTTP via stdlib. Returns (status, headers, text)."""
+    data = body.encode() if isinstance(body, str) else body
+    r = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(r, context=CTX, timeout=30) as resp:
+            return resp.status, dict(resp.headers), resp.read().decode("utf-8","replace")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read().decode("utf-8","replace")
+
+def main():
+    base = CFG["base_url"].rstrip("/")
+    # ===================================================================
+    # FILL ME: the exact reproduction steps for this finding.
+    # Use CFG["attacker"] / CFG["victim"] for credentials/ids/tokens.
+    # Example (IDOR): as attacker, request the victim's object and show it leaks.
+    # ===================================================================
+    atk = CFG["attacker"]; vic = CFG["victim"]
+    headers = {}
+    if atk.get("token"):  headers["Authorization"] = "Bearer " + atk["token"]
+    if atk.get("cookie"): headers["Cookie"] = atk["cookie"]
+
+    url = CFG.get("target_url") or base + "/"            # <-- set the vulnerable URL
+    status, _, text = req("GET", url, headers)
+
+    print(f"Request : GET {url}")
+    print(f"Status  : {status}")
+    print(f"Excerpt : {text[:400]}")
+    print("-"*60)
+    # FILL ME: the condition that proves the bug (e.g. victim's data present):
+    proof_marker = vic.get("object_id","")  # or an email/name only the victim should see
+    if proof_marker and proof_marker in text:
+        print(f"[VULNERABLE] attacker received victim data containing: {proof_marker!r}")
+        sys.exit(0)
+    else:
+        print("[NOT REPRODUCED] — adjust creds/ids in poc.config.json and retry.")
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()
+PY
+
+# ---- index.html : browser PoC, nothing to install ----
+cat > "$dir/index.html" <<HTML
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PoC ${ID} — ${TITLE}</title>
+<style>
+ body{font:14px/1.5 system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#111;background:#fff}
+ h1{font-size:18px} .sev{display:inline-block;padding:2px 8px;border-radius:12px;background:#fde;color:#a00;font-size:12px}
+ label{display:block;margin:8px 0 2px;font-size:12px;color:#555} input{width:100%;padding:6px;border:1px solid #ccc;border-radius:5px}
+ .row{display:flex;gap:10px}.row>div{flex:1} button{margin-top:14px;padding:9px 16px;border:0;border-radius:6px;background:#1256d6;color:#fff;font-size:14px;cursor:pointer}
+ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:8px;overflow:auto;white-space:pre-wrap;margin-top:14px}
+ .ok{color:#2ea043;font-weight:700}.bad{color:#cf222e;font-weight:700} .note{color:#666;font-size:12px}
+</style></head><body>
+<h1>PoC ${ID} — ${TITLE} <span class="sev">${SEV}</span></h1>
+<p class="note">${CLASS}${OWASP:+ · ${OWASP}} · target: ${TARGET}<br>
+Fill the fields, click <b>Run</b>. Nothing to install — it runs in this browser.
+If your browser blocks the cross-site request (CORS), use <b>poc.py</b> instead (see README).</p>
+
+<div class="row">
+ <div><label>Base URL</label><input id="base" value="${BASE}"></div>
+ <div><label>Vulnerable URL</label><input id="url" value="${URL}"></div>
+</div>
+<div class="row">
+ <div><label>Attacker token (Bearer)</label><input id="atk_tok" placeholder="paste token"></div>
+ <div><label>Attacker cookie</label><input id="atk_cookie" placeholder="name=value; ..."></div>
+</div>
+<label>Victim marker (id/email that should NOT be visible to attacker)</label>
+<input id="marker" placeholder="e.g. victim object id or email">
+
+<button onclick="run()">Run PoC</button>
+<pre id="out">ready.</pre>
+
+<script>
+async function run(){
+  const out=document.getElementById('out'); out.textContent='running…';
+  const url=document.getElementById('url').value || document.getElementById('base').value;
+  const h={}; const t=document.getElementById('atk_tok').value.trim();
+  const c=document.getElementById('atk_cookie').value.trim();
+  if(t) h['Authorization']='Bearer '+t;
+  const marker=document.getElementById('marker').value.trim();
+  // NOTE: cookies on cross-site fetch need credentials:'include' AND server CORS.
+  try{
+    const r=await fetch(url,{headers:h, credentials: c? 'include':'same-origin'});
+    const body=await r.text();
+    let verdict = (marker && body.includes(marker))
+      ? '<span class="ok">[VULNERABLE] attacker received victim data ('+marker+')</span>'
+      : '<span class="bad">[NOT REPRODUCED] adjust inputs and retry</span>';
+    out.innerHTML = 'GET '+url+'\\nStatus: '+r.status+'\\n\\n'+
+      body.slice(0,800).replace(/[&<]/g,m=>({'&':'&amp;','<':'&lt;'}[m]))+'\\n\\n'+verdict;
+  }catch(e){ out.innerHTML='<span class="bad">request blocked: '+e+'</span>\\nIf this is CORS, run poc.py instead (see README.txt).'; }
+}
+</script></body></html>
+HTML
+
+# ---- README.txt : plain steps for any OS ----
+cat > "$dir/README.txt" <<TXT
+PoC ${ID} — ${TITLE}
+Severity: ${SEV}   Class: ${CLASS}   ${OWASP}
+Target: ${TARGET}
+Vulnerable URL: ${URL}
+
+HOW TO REPRODUCE (pick ONE — both show the same bug)
+
+A) BROWSER (no tools needed, any OS)
+   1. Open index.html in any web browser (double-click it).
+   2. Paste the test credentials/token into the fields.
+   3. Click "Run PoC". The result shows the vulnerability.
+   (If the browser blocks the request due to CORS, use method B.)
+
+B) SCRIPT (needs Python 3 — preinstalled on most macOS/Linux; on Windows get it
+   from python.org or the Microsoft Store, then use 'py poc.py')
+   1. Open poc.config.json in a text editor and fill the credentials/ids.
+   2. Run:   python poc.py      (macOS/Linux)
+             py poc.py          (Windows)
+   3. It prints [VULNERABLE] with the evidence, or [NOT REPRODUCED].
+
+CREDENTIALS: this PoC does NOT contain real credentials. Put test-account
+credentials in poc.config.json (or the browser fields). Ask the reporter for a
+test account if you need one — do not use production user data.
+
+Impact and remediation are in the submitted report. This package only proves it.
+TXT
+
+# keep creds out of git
+grep -q 'poc/\*\*/poc.config.json' .gitignore 2>/dev/null || echo 'poc/**/poc.config.json' >> .gitignore
+
+echo "scaffolded $dir"
+echo "  - index.html   (browser PoC)"
+echo "  - poc.py       (stdlib-only, cross-platform)"
+echo "  - poc.config.json (credentials go here — gitignored)"
+echo "  - README.txt   (triager steps, all OSes)"
+echo "Now: fill the FILL-ME request logic in poc.py / index.html for this specific bug."

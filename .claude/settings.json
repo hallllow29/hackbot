@@ -22,7 +22,10 @@
       "Write(logs/**)",
       "Glob",
       "Grep",
-      "mcp__playwright"
+      "mcp__playwright",
+      "Bash(bin/poc:*)",
+      "Bash(bin/viewer:*)",
+      "Bash(bin/report:*)"
     ],
     "deny": [
       "Bash(rm:*)",

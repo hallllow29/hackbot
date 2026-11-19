@@ -15,3 +15,4 @@ scope.yaml
 
 exploits/*
 !exploits/_template.py
+poc/**/poc.config.json
