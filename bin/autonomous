@@ -11,6 +11,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 TARGETS="targets/predefined.txt"
 HUNT="prompts/hunt.md"
+PLAYBOOK="prompts/playbook.md"
 AUTO=0
 
 ts(){ date +%Y%m%dT%H%M%S; }
@@ -32,21 +33,23 @@ hunt_one() {
   echo " TARGET: $target"
   echo "================================================================"
 
-  # --- STAGE 1: recon ------------------------------------------------
-  if confirm "Run recon on $target?"; then
-    bin/recon "$target" 2>&1 | tee "logs/recon_${slug}_$(ts).log"
-    echo; echo " ^ ranked targets above (findings/recon/${target}.ranked.md)"
+  # --- STAGE 1: FULL reconnaissance (osint + recon + secrets) --------
+  if confirm "Run FULL recon on $target (subdomains, osint, nuclei, library-match, secrets)?"; then
+    log "OSINT $target"; bin/osint "$target" 2>&1 | tee "logs/osint_${slug}_$(ts).log" || true
+    log "RECON $target"; bin/recon "$target" 2>&1 | tee "logs/recon_${slug}_$(ts).log"
+    log "SECRETS sweep"; bin/secrets 2>&1 | tee -a "logs/secrets_$(ts).log" || true
+    echo; echo " ^ recon done. Ranked: findings/recon/${target}.ranked.md | techniques: findings/recon/${target}.techniques.txt"
     pause
   else
     log "skipped recon for $target"; return
   fi
 
-  # --- STAGE 2: hunt (non-destructive probing only) ------------------
-  if confirm "Let the hunter probe $target for candidates?"; then
-    local prompt; prompt="$(sed "s|{{TARGET}}|$target|g; s|{{SLUG}}|$slug|g" "$HUNT")"
-    log "HUNT $target"
+  # --- STAGE 2: hunt — walk the full playbook, every bug class -------
+  if confirm "Let the hunter work the full methodology on $target?"; then
+    local prompt; prompt="$(cat "$PLAYBOOK"; echo; echo '----'; sed "s|{{TARGET}}|$target|g; s|{{SLUG}}|$slug|g" "$HUNT")"
+    log "HUNT $target (full playbook)"
     claude -p "$prompt" \
-        --append-system-prompt "You are in the hackbot project. Obey scope.yaml absolutely. Non-destructive probing only; produce CANDIDATES, do not finalize anything." \
+        --append-system-prompt "You are in the hackbot project. Follow prompts/playbook.md phase by phase. Obey scope.yaml. Consult bin/library automatically. Non-destructive; produce CANDIDATES in the KB. Persistence: work every endpoint × bug-class cell, do not stop early." \
         2>&1 | tee "logs/hunt_${slug}_$(ts).log"
   else
     log "skipped hunt for $target"; return
@@ -62,9 +65,17 @@ hunt_one() {
     log "validation skipped / nothing to validate"; return
   fi
 
-  # --- STAGE 4: report drafts (never auto-submitted) -----------------
+  # --- STAGE 4: triager-ready PoCs for validated findings ------------
   local nv; nv=$(ls findings/validated/ 2>/dev/null | wc -l)
   echo; echo " Validated (PROMOTED): $nv  (findings/validated/)"
+  if [ "$nv" -gt 0 ] && confirm "Build triager-ready PoC packages for validated findings?"; then
+    for fid in $(bin/kb list --status validated 2>/dev/null | awk '{print $1}'); do
+      [ -d "poc/$fid" ] || bin/poc "$fid" 2>&1 | tee -a "logs/poc_$(ts).log"
+    done
+    echo " PoC packages in poc/ — fill any FILL-ME request logic, then test."
+  fi
+
+  # --- STAGE 5: report drafts (never auto-submitted) -----------------
   if [ "$nv" -gt 0 ] && confirm "Draft report(s) for validated findings?"; then
     bin/report 2>&1 | tee "logs/report_$(ts).log"
     echo; echo " Drafts in findings/reports/ — REVIEW before you submit anything."

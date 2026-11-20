@@ -128,6 +128,17 @@ def main():
         for c in load():
             if f.get("class") and c.get("class")!=f["class"]: continue
             print(f"{c['id']} {c.get('class',''):16} {c.get('title','')}  tech={','.join(c.get('tech',[]))}")
+    elif cmd=="seed":
+        seedf=os.path.join(HERE,"knowledge","library","seed.jsonl")
+        if not os.path.exists(seedf): print("no seed file at "+seedf); sys.exit(1)
+        rows=load(); have={r.get("title","").lower() for r in rows}; n=0
+        for line in open(seedf):
+            line=line.strip()
+            if not line: continue
+            c=json.loads(line)
+            if c.get("title","").lower() in have: continue
+            add_card(c, rows); have.add(c.get("title","").lower()); n+=1
+        print(f"seeded {n} new cards (corpus now {len(rows)})")
     elif cmd=="stats":
         rows=load()
         from collections import Counter

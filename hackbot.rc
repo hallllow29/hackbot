@@ -38,6 +38,7 @@ Use the program-memory skill: READ knowledge/<program>.md at start (load stack, 
     library)  shift; "$HACKBOT_HOME/bin/library" "$@" ;;
     monitor)  shift; "$HACKBOT_HOME/bin/monitor" "$@" ;;
     auto)     shift; if [ -n "${1:-}" ]; then "$HACKBOT_HOME/bin/autonomous" --once "$1"; else "$HACKBOT_HOME/bin/autonomous"; fi ;;
+    hunt)     shift; "$HACKBOT_HOME/bin/autonomous" --once "${1:?usage: hackbot hunt <target>}" ;;
     validate) "$HACKBOT_HOME/bin/validate" --new ;;
     report)   "$HACKBOT_HOME/bin/report" ;;
     poc)      shift; "$HACKBOT_HOME/bin/poc" "$@" ;;
@@ -48,9 +49,9 @@ Use the program-memory skill: READ knowledge/<program>.md at start (load stack, 
     watch)    "$HACKBOT_HOME/bin/status" watch ;;
     strix)    shift; "$HACKBOT_HOME/bin/strix-safe" "$@" ;;
     scope)    sed -n '/^program:/,/^limits:/p' scope.yaml ;;
-    *)        echo "usage: hackbot [chat|panes|recon <apex>|osint <apex>|secrets|monitor <apex>|library <args>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
+    *)        echo "usage: hackbot [chat|panes|recon <apex>|osint <apex>|secrets|monitor <apex>|library <args>|hunt <target>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
   esac
 }
 
 # bash completion for the subcommands
-complete -W "chat panes recon osint secrets monitor library auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true
+complete -W "chat panes recon osint secrets monitor library hunt auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true

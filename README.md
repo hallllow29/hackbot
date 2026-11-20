@@ -116,6 +116,7 @@ hackbot osint <apex>  deep passive recon: crt.sh subdomains + Wayback URLs, scop
 hackbot secrets       trufflehog + regex sweep for leaked keys/tokens in collected data
 hackbot monitor <apex> diff assets vs the last snapshot and surface NEW ones (add --recon to auto-recon them)
 hackbot library <args> learn from disclosed reports: ingest <url>, match <tech>, list, stats
+hackbot hunt <target> FULL auto on one target: osint+recon+secrets -> library match -> every bug class -> validate -> PoC -> report (gated)
 hackbot auto [host]   gated hunt over targets/predefined.txt, or one host
 hackbot validate      run the validator over new candidates
 hackbot poc <F-ID>    build a triager-ready PoC package for a finding
@@ -225,8 +226,8 @@ bin/
                   access-control/injection/ssrf-cloud/auth-attacks/business-logic/chaining,
                   caido-mode/validator/poc-writer/program-memory/hacking
   settings.json   tool allow/deny list
-prompts/          headless prompts: hunt, validate, persistence
-knowledge/        per-program memory (_TEMPLATE.md) + library/ (disclosed-report cards)
+prompts/          headless prompts: playbook (full methodology), hunt, validate, persistence
+knowledge/        per-program memory (_TEMPLATE.md) + library/ (56 built-in technique cards + disclosed-report cards)
 exploits/         PoC scripts (_template.py to start from)
 poc/              generated triager-ready PoC packages (git-ignored)
 findings/         kb.jsonl, candidates/, validated/, reports/, osint/, secrets/, dashboard/  (git-ignored)
