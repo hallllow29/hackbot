@@ -1,0 +1,17 @@
+{
+  "browser": {
+    "browserName": "chromium",
+    "isolated": true,
+    "launchOptions": {
+      "channel": "chrome",
+      "headless": false,
+      "proxy": { "server": "http://127.0.0.1:8080" },
+      "args": [
+        "--ignore-certificate-errors-spki-list=dgW156EGtknhMF3vGV/kh9WD8KlyDFOLALNCUoRjQGY="
+      ]
+    },
+    "contextOptions": {
+      "ignoreHTTPSErrors": false
+    }
+  }
+}

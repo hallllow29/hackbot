@@ -72,3 +72,13 @@ $compact" > "findings/recon/${apex}.ranked.md"
 echo "[recon] ranked target list -> findings/recon/${apex}.ranked.md"
 echo "----------------------------------------------------------------"
 sed -n '1,15p' "findings/recon/${apex}.ranked.md"
+
+# --- disclosed-report technique match: what have others exploited on this stack? ---
+tech="$(jq -r '.tech[]?' "findings/recon/${apex}.jsonl" 2>/dev/null | sort -u | tr '\n' ' ')"
+title_words="$(jq -r '.title // empty' "findings/recon/${apex}.jsonl" 2>/dev/null | tr ' ' '\n' | grep -iE 'api|graphql|admin|login|oauth|jwt|upload|s3|next|wordpress' | sort -u | tr '\n' ' ')"
+if [ -n "$tech$title_words" ]; then
+  echo "----------------------------------------------------------------"
+  echo "[recon] disclosed techniques matching this stack ($tech$title_words):"
+  bin/library match $tech $title_words 2>/dev/null | tee "findings/recon/${apex}.techniques.txt" | head -20
+  echo "[recon] full match -> findings/recon/${apex}.techniques.txt"
+fi

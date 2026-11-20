@@ -30,7 +30,8 @@
       "Bash(bin/secrets:*)",
       "Bash(bin/monitor:*)",
       "Bash(trufflehog:*)",
-      "Bash(dnsx:*)"
+      "Bash(dnsx:*)",
+      "Bash(bin/library:*)"
     ],
     "deny": [
       "Bash(rm:*)",

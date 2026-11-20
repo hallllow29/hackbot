@@ -27,7 +27,7 @@ no DoS, no destructive writes, no account takeover against real users. \
 Delegate mechanical work to cheap workers (bin/worker cheap); keep exploitation and validation judgment for yourself. \
 You have a GRAPH OF AGENTS: spawn recon-agent (per target), exploit-agent (per lead), validator-agent (per candidate) in parallel; they share findings through the knowledge base (bin/kb). Propose spawning them and wait for my go-ahead before parallel runs. \
 All findings live in the knowledge base (bin/kb add/list/set) with CVSS+OWASP; only status=validated are report-worthy; never imply a report is submitted — the human submits. \
-Use the program-memory skill: READ knowledge/<program>.md at start (load stack, what works, dead ends, and the REPORTED list) and append learnings as you go; never re-chase a recorded dead end. Before proposing to report anything, DEDUP against the reported list and bin/kb list --status reported — a same-class same-endpoint bug is a duplicate, flag it, don't resubmit. Chase chains with the chaining skill; a chain pays more than its parts. On start: read scope.yaml and targets/predefined.txt, run bin/kb stats, tell me what's in scope, queued, and already found, propose a first step, and WAIT for my go-ahead."
+Use the program-memory skill: READ knowledge/<program>.md at start (load stack, what works, dead ends, and the REPORTED list) and append learnings as you go; never re-chase a recorded dead end. Before proposing to report anything, DEDUP against the reported list and bin/kb list --status reported — a same-class same-endpoint bug is a duplicate, flag it, don't resubmit. Use the disclosed-learning skill: after recon fingerprints a target, run bin/library match <tech/keywords> to pull techniques from disclosed reports that fit this stack, and prioritize those proven approaches; ingest new writeups with bin/library ingest. Chase chains with the chaining skill; a chain pays more than its parts. On start: read scope.yaml and targets/predefined.txt, run bin/kb stats, tell me what's in scope, queued, and already found, propose a first step, and WAIT for my go-ahead."
       echo "hackbot: scope = $(grep -m1 '^program:' scope.yaml | cut -d'\"' -f2 2>/dev/null)"
       claude --append-system-prompt "$sys"
       ;;
@@ -35,6 +35,7 @@ Use the program-memory skill: READ knowledge/<program>.md at start (load stack, 
     recon)    shift; "$HACKBOT_HOME/bin/recon" "${1:?usage: hackbot recon <apex>}" ;;
     osint)    shift; "$HACKBOT_HOME/bin/osint" "$@" ;;
     secrets)  shift; "$HACKBOT_HOME/bin/secrets" "$@" ;;
+    library)  shift; "$HACKBOT_HOME/bin/library" "$@" ;;
     monitor)  shift; "$HACKBOT_HOME/bin/monitor" "$@" ;;
     auto)     shift; if [ -n "${1:-}" ]; then "$HACKBOT_HOME/bin/autonomous" --once "$1"; else "$HACKBOT_HOME/bin/autonomous"; fi ;;
     validate) "$HACKBOT_HOME/bin/validate" --new ;;
@@ -47,9 +48,9 @@ Use the program-memory skill: READ knowledge/<program>.md at start (load stack, 
     watch)    "$HACKBOT_HOME/bin/status" watch ;;
     strix)    shift; "$HACKBOT_HOME/bin/strix-safe" "$@" ;;
     scope)    sed -n '/^program:/,/^limits:/p' scope.yaml ;;
-    *)        echo "usage: hackbot [chat|panes|recon <apex>|osint <apex>|secrets|monitor <apex>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
+    *)        echo "usage: hackbot [chat|panes|recon <apex>|osint <apex>|secrets|monitor <apex>|library <args>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
   esac
 }
 
 # bash completion for the subcommands
-complete -W "chat panes recon osint secrets monitor auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true
+complete -W "chat panes recon osint secrets monitor library auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true

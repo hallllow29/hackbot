@@ -2,8 +2,7 @@
   "mcpServers": {
     "playwright": {
       "command": "npx",
-      "args": ["-y", "@playwright/mcp@latest", "--headless", "--isolated",
-               "--proxy-server=http://127.0.0.1:8080", "--ignore-https-errors"],
+      "args": ["-y", "@playwright/mcp@latest", "--config", "playwright-mcp.json"],
       "env": {}
     }
   }

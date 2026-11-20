@@ -56,6 +56,7 @@ those two failure modes:
 | **Asset monitoring** | `bin/monitor` re-discovers assets over time and alerts on new subdomains — fresh attack surface, fewer duplicates, first to report. |
 | **Persistence** | `prompts/persistence.md` keeps the hunt working the (endpoint × bug-class) matrix until you stop it — no "that's enough for today". |
 | **Program memory** | `knowledge/<program>.md` records stack, what worked, dead ends and the reported list, so the bot improves per program and dedups before resubmitting. |
+| **Disclosed-report learning** | `bin/library` distills publicly disclosed reports/writeups into technique cards and matches them to a target's fingerprints — so when a target looks like a known writeup, the bot already knows what to try. |
 | **Strix wrapper** | `bin/strix-safe` puts the scope gate, a USD budget and a turn cap in front of Strix. |
 | **Dashboard** | `bin/viewer` serves a live view of the knowledge base on `127.0.0.1`. |
 
@@ -114,6 +115,7 @@ hackbot recon <apex>  enumerate, scope-filter and rank attack surface for one ap
 hackbot osint <apex>  deep passive recon: crt.sh subdomains + Wayback URLs, scope-filtered
 hackbot secrets       trufflehog + regex sweep for leaked keys/tokens in collected data
 hackbot monitor <apex> diff assets vs the last snapshot and surface NEW ones (add --recon to auto-recon them)
+hackbot library <args> learn from disclosed reports: ingest <url>, match <tech>, list, stats
 hackbot auto [host]   gated hunt over targets/predefined.txt, or one host
 hackbot validate      run the validator over new candidates
 hackbot poc <F-ID>    build a triager-ready PoC package for a finding
@@ -190,6 +192,7 @@ The `validator-agent` also builds a triager-ready PoC (`bin/poc`) on every promo
 | `validator` | The checklist a candidate must pass before promotion. |
 | `poc-writer` | Complete a cross-platform, credential-safe PoC for a validated finding. |
 | `program-memory` | Read and maintain `knowledge/<program>.md`; dedup before resubmitting. |
+| `disclosed-learning` | Distil disclosed reports into technique cards; match them to the target's stack. |
 | `hacking` | Legacy one-hypothesis methodology (superseded by the exploit specialists). |
 
 Persistence is governed by `prompts/persistence.md`: the hunt never stops on its
@@ -206,6 +209,7 @@ bin/
   osint           crt.sh + Wayback passive recon, scope-filtered
   secrets         trufflehog + regex secrets scanner
   monitor         asset-diff monitoring (be first to new surface)
+  library         technique corpus from disclosed reports (ingest / match)
   autonomous      gated hunt runner
   validate        adversarial validator runner
   poc             triager-ready PoC package builder
@@ -222,7 +226,7 @@ bin/
                   caido-mode/validator/poc-writer/program-memory/hacking
   settings.json   tool allow/deny list
 prompts/          headless prompts: hunt, validate, persistence
-knowledge/        per-program memory (_TEMPLATE.md to start from)
+knowledge/        per-program memory (_TEMPLATE.md) + library/ (disclosed-report cards)
 exploits/         PoC scripts (_template.py to start from)
 poc/              generated triager-ready PoC packages (git-ignored)
 findings/         kb.jsonl, candidates/, validated/, reports/, osint/, secrets/, dashboard/  (git-ignored)
