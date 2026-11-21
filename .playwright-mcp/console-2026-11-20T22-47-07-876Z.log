@@ -1,0 +1,2 @@
+[    2855ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ https://prod.wagonmap.prodvrfi.vrpublic.fi/matkalla/hallllow-x:1
+[    2856ms] [LOG] HLW-XSS prod.wagonmap.prodvrfi.vrpublic.fi 0 @ https://prod.wagonmap.prodvrfi.vrpublic.fi/matkalla/index.html:1

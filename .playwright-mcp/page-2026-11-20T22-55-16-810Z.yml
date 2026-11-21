@@ -1,0 +1,41 @@
+- generic [active] [ref=e1]:
+  - heading [level=1] [ref=e2]:
+    - text: "F-0055: VR WagonMap widget, cross-origin DOM XSS via"
+    - code [ref=e3]: postMessage
+  - paragraph [ref=e4]:
+    - text: This page is the attacker. Its origin (
+    - code [ref=e5]: http://127.0.0.1:8765
+    - text: ) is not a VR origin. Follow steps 1 to 4. Step 3 proves the script runs inside the VR origin.
+  - generic [ref=e6]:
+    - 'heading "Step 1: choose the target environment" [level=2] [ref=e7]'
+    - generic [ref=e8]:
+      - radio "prod.wagonmap.prodvrfi.vrpublic.fi" [checked] [ref=e9]
+      - text: prod.wagonmap.prodvrfi.vrpublic.fi
+    - generic [ref=e10]:
+      - radio "dev.wagonmap.devvrfi.vrpublic.fi" [ref=e11]
+      - text: dev.wagonmap.devvrfi.vrpublic.fi
+    - generic [ref=e12]:
+      - radio "dr.wagonmap.drvrfi.vrpublic.fi" [ref=e13]
+      - text: dr.wagonmap.drvrfi.vrpublic.fi
+  - generic [ref=e14]:
+    - 'heading "Step 2: load the victim widget" [level=2] [ref=e15]'
+    - button "2a. Embed widget in an iframe" [ref=e16] [cursor=pointer]
+    - button "2b. OR open it in a new window (no framing needed)" [ref=e17] [cursor=pointer]
+    - paragraph [ref=e18]: Wait about 2 seconds for the widget to load. It shows an empty page until it receives data. That is expected.
+  - generic [ref=e19]:
+    - heading [level=2] [ref=e20]:
+      - text: "Step 3: send the malicious"
+      - code [ref=e21]: setProps
+      - text: message
+    - button "3. Send payload" [disabled] [ref=e22] [cursor=pointer]
+    - paragraph [ref=e23]:
+      - text: The widget accepts the message from any origin, sets
+      - code [ref=e24]: svgBaseUrl
+      - text: to an attacker
+      - code [ref=e25]: "data:"
+      - text: SVG, and its SVG injector inserts an
+      - code [ref=e26]: <image onerror=…>
+      - text: into the live page, so the handler runs.
+  - generic [ref=e27]:
+    - 'heading "Step 4: result" [level=2] [ref=e28]'
+    - generic [ref=e29]: Waiting…
