@@ -16,3 +16,8 @@ scope.yaml
 exploits/*
 !exploits/_template.py
 poc/**/poc.config.json
+
+# per-program memory holds private program details (scope notes, candidates,
+# reported bugs) — never commit. Only the template is tracked.
+knowledge/*.md
+!knowledge/_TEMPLATE.md

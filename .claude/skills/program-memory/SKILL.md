@@ -30,5 +30,5 @@ every time. Keep a living memory per program in `knowledge/<program>.md`.
   the KB status: `bin/kb set <id> status=reported`.
 
 ## Rules
-- NEVER put real credentials or secrets in knowledge/ (it may be committed). Names
+- knowledge/<program>.md is git-ignored (private program details must never be pushed). Still NEVER put real credentials there. Names
   and behaviors only; creds live in env/poc.config.json.
