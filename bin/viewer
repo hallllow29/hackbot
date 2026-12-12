@@ -1,20 +1,280 @@
-#!/usr/bin/env bash
-# viewer — live local dashboard of the knowledge base (your free `strix view`).
-# Regenerates data.json from the KB every few seconds and serves the dashboard
-# on 127.0.0.1 only.  Usage:  viewer [port]
-set -uo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$HERE"
-PORT="${1:-8899}"
-DIR="findings/dashboard"
-prog="$(grep -m1 '^program:' scope.yaml | cut -d'"' -f2)"
-printf '{"program":"%s"}\n' "${prog:-hackbot}" > "$DIR/meta.json"
+#!/usr/bin/env python3
+"""viewer [port] — local hackbot dashboard (127.0.0.1 only).
 
-# background refresher: KB -> data.json every 3s
-( while true; do bin/kb json > "$DIR/data.json.tmp" 2>/dev/null && mv "$DIR/data.json.tmp" "$DIR/data.json"; sleep 3; done ) &
-REFRESHER=$!
-trap 'kill $REFRESHER 2>/dev/null' EXIT
+  /             findings dashboard (knowledge base)
+  /recon.html   recon results: every apex under findings/recon/, live progress of
+                running full-recon jobs, hosts, leads, takeovers, JS, params, URLs, nuclei, log
 
-echo "hackbot dashboard → http://127.0.0.1:${PORT}/   (Ctrl-C to stop)"
-command -v xdg-open >/dev/null && (sleep 1; xdg-open "http://127.0.0.1:${PORT}/" >/dev/null 2>&1) &
-exec python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$DIR"
+JSON API (used by the pages):
+  /data.json                       KB (bin/kb json)
+  /api/recon                       list of recon'd apexes + counts + live status
+  /api/recon/<apex>                parsed results for one apex
+  /api/recon/<apex>/file?name=&q=  one raw result file (whitelisted names), optional filter
+
+Recon data is sensitive program data: the server binds to 127.0.0.1 and rejects
+requests whose Host header isn't localhost (blocks DNS-rebinding from web pages).
+"""
+import http.server, json, os, re, subprocess, sys, time, urllib.parse, webbrowser, threading
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DASH = os.path.join(HERE, "findings", "dashboard")
+RECON = os.path.join(HERE, "findings", "recon")
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8899
+APEX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,252}$")
+
+# files a client may fetch raw (relative to findings/recon/<apex>/)
+RAW_FILES = {
+    "subs.passive.txt", "resolved.txt", "unresolved.txt", "ips.txt", "cnames.txt",
+    "takeover.candidates.txt", "ports.txt", "live.txt", "san.new.txt", "interesting.status.txt",
+    "urls.txt", "urls.crawl.txt", "urls.hist.txt", "js.urls.txt", "js.endpoints.txt", "js.endpoints.interesting.txt", "js.secrets.txt",
+    "params.txt", "tech.txt", "techniques.txt", "summary.md", "ranked.md", "full-recon.log",
+    "buckets/ssrf.txt", "buckets/redirect.txt", "buckets/idor.txt", "buckets/lfi.txt",
+    "buckets/sqli.txt", "buckets/xss.txt", "buckets/ssti.txt", "buckets/debug.txt",
+}
+COUNTED = [  # (label, file) shown as tiles
+    ("subdomains", "subs.passive.txt"), ("resolving", "resolved.txt"), ("dead names", "unresolved.txt"),
+    ("IPs", "ips.txt"), ("takeover cand.", "takeover.candidates.txt"), ("open ports", "ports.txt"),
+    ("live web", "live.txt"), ("endpoints live", "endpoints.jsonl"), ("401/403/5xx", "interesting.status.txt"), ("URLs", "urls.txt"),
+    ("JS files", "js.urls.txt"), ("JS endpoints", "js.endpoints.txt"), ("params", "params.txt"),
+    ("nuclei", "nuclei.jsonl"),
+]
+PHASES = ["passive", "dns", "takeover", "ports", "http", "urls", "js", "params", "nuclei", "report"]
+
+_kb = {"t": 0, "body": b"[]"}
+
+
+def kb_json():
+    if time.time() - _kb["t"] > 3:
+        try:
+            out = subprocess.run([os.path.join(HERE, "bin", "kb"), "json"], cwd=HERE,
+                                 capture_output=True, timeout=20).stdout
+            json.loads(out or b"[]")
+            _kb["body"] = out or b"[]"
+        except Exception:
+            pass
+        _kb["t"] = time.time()
+    return _kb["body"]
+
+
+def count(path):
+    try:
+        with open(path, "rb") as f:
+            return sum(1 for line in f if line.strip())
+    except OSError:
+        return 0
+
+
+def read(path, limit=2_000_000):
+    try:
+        with open(path, "r", errors="replace") as f:
+            return f.read(limit)
+    except OSError:
+        return ""
+
+
+def jsonl(path, limit=20000):
+    rows = []
+    try:
+        with open(path, errors="replace") as f:
+            for i, line in enumerate(f):
+                if i >= limit:
+                    break
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return rows
+
+
+def status_of(d):
+    st = None
+    try:
+        st = json.load(open(os.path.join(d, "status.json")))
+        # a "running" job whose process is gone was killed
+        if st.get("state") == "running" and st.get("pid"):
+            try:
+                os.kill(int(st["pid"]), 0)
+            except (OSError, ValueError):
+                st["state"] = "stopped"
+    except (OSError, ValueError):
+        pass
+    return st
+
+
+def list_apexes():
+    out = {}
+    if not os.path.isdir(RECON):
+        return []
+    for name in os.listdir(RECON):
+        p = os.path.join(RECON, name)
+        if os.path.isdir(p) and APEX_RE.match(name):
+            if not any(os.path.exists(os.path.join(p, f)) for f in ("status.json", "summary.md", "http.jsonl", "full-recon.log")):
+                continue
+            out[name] = {
+                "apex": name, "format": "full",
+                "mtime": max((os.path.getmtime(os.path.join(p, f)) for f in os.listdir(p)), default=0),
+                "status": status_of(p),
+                "live": count(os.path.join(p, "live.txt")),
+                "subs": count(os.path.join(p, "resolved.txt")) or count(os.path.join(p, "subs.passive.txt")),
+                "leads": count(os.path.join(p, "nuclei.jsonl")) + count(os.path.join(p, "takeover.candidates.txt")),
+            }
+        elif name.endswith(".jsonl") and not name.endswith((".nuclei.jsonl", ".program.jsonl")):
+            apex = name[:-6]  # legacy bin/recon output: <apex>.jsonl
+            if apex not in out and APEX_RE.match(apex):
+                out[apex] = {"apex": apex, "format": "legacy", "mtime": os.path.getmtime(p), "status": None,
+                             "live": count(p), "subs": count(p), "leads": count(os.path.join(RECON, apex + ".nuclei.jsonl"))}
+    return sorted(out.values(), key=lambda a: -a["mtime"])
+
+
+def compact_host(h):
+    tls = h.get("tls") or {}
+    return {
+        "url": h.get("url"), "host": h.get("input") or h.get("host"), "status": h.get("status_code"),
+        "title": h.get("title") or "", "tech": h.get("tech") or [], "server": h.get("webserver") or "",
+        "len": h.get("content_length"), "cdn": h.get("cdn_name") or (h.get("cdn") and "cdn") or "",
+        "ip": (h.get("a") or [h.get("host_ip") or ""])[0] if isinstance(h.get("a"), list) else (h.get("host") or ""),
+        "cname": h.get("cname") or [], "location": h.get("location") or "", "favicon": h.get("favicon") or "",
+        "sans": (tls.get("subject_an") or [])[:20],
+    }
+
+
+def compact_nuclei(n):
+    info = n.get("info") or {}
+    return {"id": n.get("template-id") or n.get("template"), "name": info.get("name"), "sev": info.get("severity"),
+            "at": n.get("matched-at") or n.get("matched_at") or n.get("host"), "host": n.get("host"),
+            "extracted": (n.get("extracted-results") or [])[:5]}
+
+
+def apex_detail(apex):
+    d = os.path.join(RECON, apex)
+    if os.path.isdir(d):
+        hosts = [compact_host(h) for h in jsonl(os.path.join(d, "http.jsonl"))]
+        buckets = {}
+        bd = os.path.join(d, "buckets")
+        if os.path.isdir(bd):
+            for f in sorted(os.listdir(bd)):
+                if f.endswith(".txt"):
+                    buckets[f[:-4]] = count(os.path.join(bd, f))
+        params = []
+        for line in read(os.path.join(d, "params.txt")).splitlines()[:300]:
+            n, _, k = line.partition("\t")
+            params.append([k, int(n) if n.isdigit() else 0])
+        tech = []
+        for line in read(os.path.join(d, "tech.txt")).splitlines()[:60]:
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit():
+                tech.append([parts[1], int(parts[0])])
+        log = read(os.path.join(d, "full-recon.log")).splitlines()[-300:]
+        return {
+            "apex": apex, "format": "full", "status": status_of(d), "phases": PHASES,
+            "counts": [[lbl, count(os.path.join(d, f)), f] for lbl, f in COUNTED],
+            "hosts": hosts, "tech": tech, "buckets": buckets, "params": params,
+            "takeover": read(os.path.join(d, "takeover.candidates.txt")).splitlines()[:500],
+            "takeover_confirmed": [compact_nuclei(n) for n in jsonl(os.path.join(d, "takeover.nuclei.jsonl"))],
+            "odd_status": read(os.path.join(d, "interesting.status.txt")).splitlines()[:1000],
+            "js_interesting": read(os.path.join(d, "js.endpoints.interesting.txt")).splitlines()[:2000],
+            "san_new": read(os.path.join(d, "san.new.txt")).splitlines()[:500],
+            "nuclei": [compact_nuclei(n) for n in jsonl(os.path.join(d, "nuclei.jsonl"))],
+            "endpoints": [{"url": e.get("url"), "status": e.get("status_code"), "title": e.get("title") or "",
+                           "len": e.get("content_length"), "ctype": e.get("content_type") or "", "location": e.get("location") or ""}
+                          for e in jsonl(os.path.join(d, "endpoints.jsonl"))],
+            "ranked": read(os.path.join(d, "ranked.md"), 200_000),
+            "techniques": read(os.path.join(d, "techniques.txt"), 100_000),
+            "secrets": read(os.path.join(d, "js.secrets.txt"), 100_000),
+            "log": log,
+        }
+    # legacy flat format from bin/recon
+    p = os.path.join(RECON, apex + ".jsonl")
+    if os.path.exists(p):
+        hosts = [compact_host(h) for h in jsonl(p)]
+        return {
+            "apex": apex, "format": "legacy", "status": None, "phases": PHASES,
+            "counts": [["live web", len(hosts), ""], ["nuclei", count(os.path.join(RECON, apex + ".nuclei.jsonl")), ""]],
+            "hosts": hosts, "tech": [], "buckets": {}, "params": [], "takeover": [], "takeover_confirmed": [],
+            "odd_status": [], "js_interesting": [], "san_new": [], "endpoints": [],
+            "nuclei": [compact_nuclei(n) for n in jsonl(os.path.join(RECON, apex + ".nuclei.jsonl"))],
+            "ranked": read(os.path.join(RECON, apex + ".ranked.md"), 200_000),
+            "techniques": read(os.path.join(RECON, apex + ".techniques.txt"), 100_000),
+            "secrets": "", "log": [],
+        }
+    return None
+
+
+class H(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=DASH, **kw)
+
+    def log_message(self, *a):
+        pass
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'")
+        super().end_headers()
+
+    def send(self, code, body, ctype="application/json"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode() if ctype == "application/json" else body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        if host not in ("127.0.0.1", "localhost"):
+            return self.send(403, {"error": "localhost only"})
+        u = urllib.parse.urlsplit(self.path)
+        qs = urllib.parse.parse_qs(u.query)
+        path = u.path
+        if path == "/data.json":
+            return self.send(200, kb_json())
+        if path == "/meta.json":
+            prog = "hackbot"
+            for line in read(os.path.join(HERE, "scope.yaml"), 20000).splitlines():
+                if line.startswith("program:"):
+                    prog = line.split(":", 1)[1].strip().strip('"\'') or prog
+                    break
+            return self.send(200, {"program": prog})
+        if path == "/api/recon":
+            return self.send(200, list_apexes())
+        m = re.match(r"^/api/recon/([^/]+)(/file)?$", path)
+        if m:
+            apex = m.group(1)
+            if not APEX_RE.match(apex):
+                return self.send(400, {"error": "bad apex"})
+            if m.group(2):
+                name = (qs.get("name") or [""])[0]
+                if name not in RAW_FILES:
+                    return self.send(400, {"error": "file not allowed"})
+                text = read(os.path.join(RECON, apex, name), 20_000_000)
+                q = (qs.get("q") or [""])[0].lower()
+                lines = [l for l in text.splitlines() if q in l.lower()] if q else text.splitlines()
+                lim = min(int((qs.get("limit") or ["5000"])[0] or 5000), 100000)
+                return self.send(200, {"name": name, "total": len(lines), "lines": lines[:lim]})
+            det = apex_detail(apex)
+            return self.send(200, det) if det else self.send(404, {"error": "no recon for " + apex})
+        if path.startswith("/api/"):
+            return self.send(404, {"error": "not found"})
+        return super().do_GET()
+
+
+def main():
+    os.makedirs(DASH, exist_ok=True)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    url = f"http://127.0.0.1:{PORT}/"
+    print(f"hackbot dashboard → {url}   recon → {url}recon.html   (Ctrl-C to stop)")
+    if os.environ.get("HACKBOT_NO_BROWSER") != "1":
+        threading.Timer(1, lambda: webbrowser.open(url + "recon.html")).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

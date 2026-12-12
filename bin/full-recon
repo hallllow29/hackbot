@@ -1,0 +1,428 @@
+#!/usr/bin/env bash
+# full-recon <apex> [options] — complete reconnaissance & enumeration engine.
+#
+# Owned by recon-agent (its methodology lives in .claude/agents/recon-agent.md).
+# Other agents and the master session should DELEGATE to recon-agent instead of
+# running this directly.
+#
+# Phases (each resumable — skipped if its output exists, unless --force):
+#   1 passive   subdomains: subfinder -all, assetfinder, crt.sh, wayback hosts,
+#               chaos (PDCP_API_KEY), github-subdomains (GITHUB_TOKEN)
+#   2 dns       resolve (A/AAAA/CNAME), wildcard filter, brute force, permutations,
+#               recursive enumeration of newly found levels
+#   3 takeover  dangling-CNAME candidates + nuclei takeover templates
+#   4 ports     (opt-in --ports) naabu/nmap top ports on non-CDN in-scope hosts
+#   5 http      httpx through Caido on web ports: status/title/tech/cdn/favicon/tls
+#   6 urls      historical (gau/waybackurls/CDX) + crawl (katana via proxy)
+#   7 js        collect JS through the proxy, extract endpoints/paths, secrets scan
+#   8 params    parameter inventory + gf-style bug-class buckets
+#   9 nuclei    safe templates (no dos/fuzz/intrusive) through the proxy -> KB leads
+#  10 report    summary.md, KB leads, technique-library match, cheap-worker ranking
+#
+# Options:
+#   --phases 1,2,5     run only these phases
+#   --ports            enable phase 4 (only if the program allows port scanning)
+#   --no-brute         skip DNS brute force / permutations
+#   --deep             bigger wordlists, recursive brute, deeper crawl
+#   --force            re-run phases whose output already exists
+#
+# Every host/URL is filtered through bin/scope-check (default-deny). All HTTP to
+# targets goes through Caido ($CAIDO_PROXY) with $HACKBOT_BB_HEADER, rate-limited
+# by $HACKBOT_RPS. DNS queries go to public resolvers, not the target.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+
+apex=""; PHASES="1,2,3,5,6,7,8,9,10"; PORTS=0; BRUTE=1; DEEP=0; FORCE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --phases) PHASES="$2"; shift ;;
+    --ports)  PORTS=1 ;;
+    --no-brute) BRUTE=0 ;;
+    --deep)   DEEP=1 ;;
+    --force)  FORCE=1 ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    -*) echo "unknown option $1"; exit 2 ;;
+    *)  apex="$1" ;;
+  esac; shift
+done
+[ -z "$apex" ] && { echo "usage: full-recon <apex> [--phases 1,2] [--ports] [--no-brute] [--deep] [--force]"; exit 2; }
+[ "$PORTS" = 1 ] && PHASES="$PHASES,4"
+
+bin/scope-check "$apex" >/dev/null 2>&1 || {
+  # apex itself may be out of scope while *.apex is in — accept if any wildcard matches
+  bin/scope-check "probe-hackbot.$apex" >/dev/null 2>&1 || { echo "[full-recon] $apex is not in scope.yaml — refusing"; exit 1; }
+}
+
+RPS="${HACKBOT_RPS:-2}"
+PROXY="http://${CAIDO_PROXY:-127.0.0.1:8080}"
+HTTPX="${HACKBOT_HTTPX:-$HOME/go/bin/httpx}"
+export PATH="$HOME/go/bin:$PATH"
+OUT="findings/recon/$apex"; mkdir -p "$OUT"/{raw,js}
+LOG="$OUT/full-recon.log"
+SL=/usr/share/seclists
+RESOLVERS="${HACKBOT_RESOLVERS:-$SL/Miscellaneous/dns-resolvers.txt}"
+if [ "$DEEP" = 1 ]; then WL="$SL/Discovery/DNS/subdomains-top1million-110000.txt"; else WL="$SL/Discovery/DNS/subdomains-top1million-20000.txt"; fi
+WL="${HACKBOT_DNS_WORDLIST:-$WL}"
+WEBPORTS="${HACKBOT_WEBPORTS:-80,443,8000,8008,8080,8081,8443,8888,3000,5000,7001,9000,9090,9443}"
+
+log()  { printf '[full-recon %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG" >&2; }
+has()  { command -v "$1" >/dev/null 2>&1; }
+want() { case ",$PHASES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+done_() { [ "$FORCE" = 0 ] && [ -s "$1" ]; }
+inscope() { bin/scope-check - 2>/dev/null | awk '/^ALLOW/{print $2}'; }   # stdin hosts/urls -> allowed
+cnt()  { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
+HDR=(); [ -n "${HACKBOT_BB_HEADER:-}" ] && HDR=(-H "$HACKBOT_BB_HEADER")   # array: header has spaces
+# scope-filter a URL list (keeps the full URL, checks its host)
+urlscope() {
+  python3 -I -c '
+import sys,subprocess
+from urllib.parse import urlsplit
+urls=[l.strip() for l in sys.stdin if l.strip()]
+hosts=sorted({(urlsplit(u if "://" in u else "http://"+u).hostname or "").lower() for u in urls}-{""})
+r=subprocess.run(["bin/scope-check","-"],input="\n".join(hosts),capture_output=True,text=True)
+ok={l.split()[1] for l in r.stdout.splitlines() if l.startswith("ALLOW")}
+for u in urls:
+    h=(urlsplit(u if "://" in u else "http://"+u).hostname or "").lower()
+    if h in ok: print(u)'
+}
+
+log "=== full recon of $apex | phases=$PHASES rps=$RPS deep=$DEEP brute=$BRUTE ==="
+STARTED="$(date -u +%FT%TZ)"
+# live progress for the dashboard (bin/viewer -> Recon page)
+status() {  # status <phase-number> <name> <state>
+  python3 -I - "$OUT/status.json" "$apex" "$STARTED" "$PHASES" "$1" "$2" "$3" <<'PY'
+import json,sys,os,time
+f,apex,started,phases,num,name,state=sys.argv[1:]
+try: d=json.load(open(f))
+except Exception: d={}
+if d.get("started")!=started: d={"apex":apex,"started":started,"phases":phases,"done":[]}
+d.update(current=name,phase=int(num),state=state,updated=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),pid=os.getppid())
+if state=="done" and name not in d["done"]: d["done"].append(name)
+json.dump(d,open(f+".tmp","w")); os.replace(f+".tmp",f)
+PY
+}
+trap 'status 0 aborted aborted' INT TERM
+status 0 start running
+
+# preflight: target HTTP must go through the proxy — refuse HTTP phases if it is down
+if want 3 || want 5 || want 6 || want 7 || want 9; then
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$PROXY/" 2>/dev/null)
+  if [ "$code" = "000" ]; then
+    log "ABORT: proxy $PROXY is not reachable — start Caido (or fix CAIDO_PROXY). Target HTTP never bypasses the proxy."
+    log "       passive/DNS-only run is still possible:  full-recon $apex --phases 1,2"
+    status 0 "proxy down" failed; exit 3
+  fi
+fi
+missing=""; for t in subfinder assetfinder dnsx puredns alterx naabu katana gau waybackurls jsluice nuclei; do has "$t" || missing="$missing $t"; done
+[ -x "$HTTPX" ] || missing="$missing httpx(pd)"
+[ -n "$missing" ] && log "missing (degraded, phases fall back):$missing — run bin/install-recon-tools"
+
+# ---------------------------------------------------------------- 1 passive
+if want 1 && ! done_ "$OUT/subs.passive.txt"; then
+  log "phase 1: passive subdomain enumeration"
+  status 1 passive running
+  : > "$OUT/raw/passive.all"
+  has subfinder   && subfinder -d "$apex" -all -silent 2>/dev/null >> "$OUT/raw/passive.all"
+  has assetfinder && assetfinder --subs-only "$apex" 2>/dev/null >> "$OUT/raw/passive.all"
+  curl -sS --max-time 60 -A hackbot-recon "https://crt.sh/?q=%25.${apex}&output=json" 2>/dev/null \
+    | jq -r '.[].name_value' 2>/dev/null | sed 's/^\*\.//' >> "$OUT/raw/passive.all"
+  curl -sS --max-time 90 -A hackbot-recon \
+    "http://web.archive.org/cdx/search/cdx?url=*.${apex}&output=text&fl=original&collapse=urlkey&limit=50000" 2>/dev/null \
+    | sed -E 's#^[a-z]+://##; s#[:/?].*##' >> "$OUT/raw/passive.all"
+  [ -n "${PDCP_API_KEY:-}" ] && has chaos && chaos -d "$apex" -silent 2>/dev/null >> "$OUT/raw/passive.all"
+  [ -n "${GITHUB_TOKEN:-}" ] && has github-subdomains && github-subdomains -d "$apex" -t "$GITHUB_TOKEN" -raw 2>/dev/null >> "$OUT/raw/passive.all"
+  echo "$apex" >> "$OUT/raw/passive.all"
+  tr 'A-Z' 'a-z' < "$OUT/raw/passive.all" | grep -E "(^|\.)${apex//./\\.}$" | grep -vE '[*@ ]' | sort -u > "$OUT/raw/passive.uniq"
+  inscope < "$OUT/raw/passive.uniq" | sort -u > "$OUT/subs.passive.txt"
+  log "phase 1: $(cnt "$OUT/raw/passive.uniq") found, $(cnt "$OUT/subs.passive.txt") in scope"
+  status 1 passive done
+fi
+
+# ---------------------------------------------------------------- 2 dns
+if want 2 && ! done_ "$OUT/resolved.txt"; then
+  log "phase 2: DNS resolution, brute force, permutations"
+  status 2 dns running
+  cp "$OUT/subs.passive.txt" "$OUT/raw/dns.candidates" 2>/dev/null || echo "$apex" > "$OUT/raw/dns.candidates"
+  if [ "$BRUTE" = 1 ] && [ -f "$WL" ]; then
+    if has puredns && has massdns; then
+      log "  brute: puredns ($(cnt "$WL") words, wildcard-filtered)"
+      puredns bruteforce "$WL" "$apex" -r "$RESOLVERS" -q 2>/dev/null >> "$OUT/raw/dns.candidates"
+    elif has dnsx; then
+      log "  brute: dnsx ($(cnt "$WL") words)"
+      dnsx -silent -d "$apex" -w "$WL" -r "$RESOLVERS" -rl 300 -wd "$apex" 2>/dev/null >> "$OUT/raw/dns.candidates"
+    fi
+  fi
+  if has dnsx; then
+    sort -u "$OUT/raw/dns.candidates" | inscope | dnsx -silent -r "$RESOLVERS" -wd "$apex" -a -aaaa -cname -resp -json 2>/dev/null > "$OUT/dns.jsonl"
+    jq -r '.host' "$OUT/dns.jsonl" 2>/dev/null | sort -u > "$OUT/resolved.txt"
+    if [ "$BRUTE" = 1 ] && has alterx && [ -s "$OUT/resolved.txt" ]; then
+      log "  permutations: alterx on $(cnt "$OUT/resolved.txt") resolved names"
+      alterx -silent -l "$OUT/resolved.txt" -limit $([ "$DEEP" = 1 ] && echo 400000 || echo 60000) 2>/dev/null \
+        | inscope | dnsx -silent -r "$RESOLVERS" -wd "$apex" -a -cname -resp -json 2>/dev/null >> "$OUT/dns.jsonl"
+    fi
+    if [ "$DEEP" = 1 ] && [ "$BRUTE" = 1 ]; then
+      # recursive: brute one level below interesting multi-level names (dev/stg/api/internal...)
+      jq -r '.host' "$OUT/dns.jsonl" | grep -E '^(dev|stg|stage|staging|test|qa|uat|api|internal|corp|admin|int)[0-9-]*\.' | sort -u | head -15 |
+      while read -r sub; do
+        log "  recursive brute under $sub"
+        sed "s/\$/.$sub/" "$SL/Discovery/DNS/subdomains-top1million-5000.txt" | inscope \
+          | dnsx -silent -r "$RESOLVERS" -wd "$sub" -a -cname -resp -json 2>/dev/null >> "$OUT/dns.jsonl"
+      done
+    fi
+    jq -r '.host' "$OUT/dns.jsonl" | sort -u > "$OUT/resolved.txt"
+    jq -r 'select(.cname) | "\(.host) \(.cname|join(","))"' "$OUT/dns.jsonl" | sort -u > "$OUT/cnames.txt"
+    jq -r '.a[]?' "$OUT/dns.jsonl" | sort -u > "$OUT/ips.txt"
+  else
+    log "  dnsx missing — treating passive list as resolved (unverified)"
+    cp "$OUT/subs.passive.txt" "$OUT/resolved.txt"
+  fi
+  # names that are in passive data but do not resolve now = history / possible takeover / vhost material
+  comm -23 <(sort -u "$OUT/subs.passive.txt") "$OUT/resolved.txt" > "$OUT/unresolved.txt"
+  log "phase 2: $(cnt "$OUT/resolved.txt") resolving hosts, $(cnt "$OUT/ips.txt") IPs, $(cnt "$OUT/cnames.txt") CNAMEs, $(cnt "$OUT/unresolved.txt") dead names"
+  status 2 dns done
+fi
+
+# ---------------------------------------------------------------- 3 takeover
+if want 3 && ! done_ "$OUT/takeover.candidates.txt" && [ -s "$OUT/cnames.txt" ]; then
+  log "phase 3: subdomain-takeover candidates"
+  status 3 takeover running
+  grep -iE 'amazonaws\.com|cloudfront\.net|azurewebsites|cloudapp|trafficmanager|blob\.core|herokuapp|herokudns|github\.io|gitlab\.io|netlify|vercel|surge\.sh|bitbucket\.io|ghost\.io|myshopify|zendesk|freshdesk|helpscout|readme\.io|statuspage|uservoice|unbounce|wpengine|pantheon|fly\.dev|webflow|wixdns|tumblr|fastly|cargo|teamwork|tilda|agilecrm|smartjob|intercom|launchrock|kinsta' \
+    "$OUT/cnames.txt" > "$OUT/takeover.candidates.txt" || true
+  # CNAMEs whose target does not resolve (NXDOMAIN) are the strongest signal
+  if has dnsx; then
+    awk '{print $2}' "$OUT/cnames.txt" | tr ',' '\n' | sort -u | dnsx -silent -r "$RESOLVERS" -rcode nxdomain 2>/dev/null \
+      | awk '{print $1}' > "$OUT/raw/cname.nx" || true
+    grep -Ff "$OUT/raw/cname.nx" "$OUT/cnames.txt" 2>/dev/null | sed 's/$/  [CNAME TARGET NXDOMAIN]/' >> "$OUT/takeover.candidates.txt"
+  fi
+  sort -u -o "$OUT/takeover.candidates.txt" "$OUT/takeover.candidates.txt"
+  if has nuclei && [ -s "$OUT/takeover.candidates.txt" ]; then
+    awk '{print $1}' "$OUT/takeover.candidates.txt" | sort -u > "$OUT/raw/to.hosts"
+    nuclei -l "$OUT/raw/to.hosts" -tags takeover -silent -rl "$RPS" -proxy "$PROXY" "${HDR[@]}" \
+      -jsonl -o "$OUT/takeover.nuclei.jsonl" 2>/dev/null || true
+  fi
+  log "phase 3: $(cnt "$OUT/takeover.candidates.txt") candidates, $(cnt "$OUT/takeover.nuclei.jsonl") nuclei-confirmed"
+  status 3 takeover done
+fi
+
+# ---------------------------------------------------------------- 4 ports (opt-in)
+if want 4 && ! done_ "$OUT/ports.txt"; then
+  log "phase 4: port scan (opt-in) — non-CDN in-scope hosts only"
+  status 4 ports running
+  if [ -x "$HTTPX" ]; then
+    "$HTTPX" -l "$OUT/resolved.txt" -silent -cdn -json -rl "$RPS" -http-proxy "$PROXY" "${HDR[@]}" 2>/dev/null \
+      | jq -r 'select((.cdn // false)|not) | .input' | sort -u > "$OUT/raw/noncdn.hosts"
+  else cp "$OUT/resolved.txt" "$OUT/raw/noncdn.hosts"; fi
+  if has naabu; then
+    naabu -list "$OUT/raw/noncdn.hosts" -top-ports 1000 -rate "$((RPS*50))" -exclude-cdn -silent 2>/dev/null > "$OUT/ports.txt"
+  elif has nmap; then
+    nmap -iL "$OUT/raw/noncdn.hosts" --top-ports 1000 -T3 --max-rate "$((RPS*50))" -Pn --open -oG - 2>/dev/null \
+      | awk '/Ports:/{h=$2; sub(/.*Ports: /,""); n=split($0,p,","); for(i=1;i<=n;i++){split(p[i],q,"/"); gsub(/ /,"",q[1]); if(q[2]=="open") print h":"q[1]}}' > "$OUT/ports.txt"
+  fi
+  log "phase 4: $(cnt "$OUT/ports.txt") open host:port"
+  status 4 ports done
+fi
+
+# ---------------------------------------------------------------- 5 http
+if want 5 && ! done_ "$OUT/http.jsonl"; then
+  log "phase 5: HTTP probing through Caido (ports $WEBPORTS)"
+  status 5 http running
+  { cat "$OUT/resolved.txt"; [ -s "$OUT/ports.txt" ] && cat "$OUT/ports.txt"; } | sort -u > "$OUT/raw/probe.in"
+  if [ -x "$HTTPX" ]; then
+    "$HTTPX" -l "$OUT/raw/probe.in" -ports "$WEBPORTS" -silent -rl "$RPS" -http-proxy "$PROXY" "${HDR[@]}" \
+      -status-code -title -tech-detect -web-server -cdn -favicon -tls-grab -ip -cname -content-length \
+      -location -hash md5 -follow-host-redirects -json 2>/dev/null > "$OUT/http.jsonl"
+  fi
+  jq -r '.url' "$OUT/http.jsonl" 2>/dev/null | sort -u > "$OUT/live.txt"
+  jq -r '.tech[]?' "$OUT/http.jsonl" 2>/dev/null | sort | uniq -c | sort -rn > "$OUT/tech.txt"
+  # extra in-scope names leaked via TLS SANs
+  jq -r '.tls.subject_an[]?' "$OUT/http.jsonl" 2>/dev/null | sed 's/^\*\.//' | sort -u | inscope \
+    | comm -23 - "$OUT/resolved.txt" > "$OUT/san.new.txt"
+  # odd status codes worth a look: 401/403 (authz bypass), 5xx, default pages
+  jq -r 'select(.status_code==401 or .status_code==403 or .status_code>=500) | "\(.status_code) \(.url) \(.title // "")"' \
+    "$OUT/http.jsonl" 2>/dev/null > "$OUT/interesting.status.txt"
+  log "phase 5: $(cnt "$OUT/live.txt") live web services, $(cnt "$OUT/san.new.txt") new names from TLS SANs (re-run phase 2 with --force to include)"
+  status 5 http done
+fi
+
+# ---------------------------------------------------------------- 6 urls
+# GET-crawling can trigger state-changing links; never follow these
+DANGER='(logout|log-out|signout|sign-out|delete|remove|destroy|unsubscribe|deactivate|disable|revoke|cancel|purge|reset|terminate|shutdown|restart|wipe|drop)'
+if want 6 && ! done_ "$OUT/urls.txt"; then
+  log "phase 6: URL collection (live crawl + historical + robots/sitemap)"
+  status 6 urls running
+  : > "$OUT/raw/urls.crawl"; : > "$OUT/raw/urls.hist"
+  if has katana && [ -s "$OUT/live.txt" ]; then
+    # -duf: keep endpoints that return identical bodies (SPA routes); -cos: skip state-changing links
+    katana -list "$OUT/live.txt" -d $([ "$DEEP" = 1 ] && echo 5 || echo 3) -jc -duf -fs fqdn -silent \
+      -rl "$RPS" -proxy "$PROXY" "${HDR[@]}" -cos "$DANGER" \
+      -ef png,jpg,jpeg,gif,svg,woff,woff2,ttf,ico,css,mp4,mp3 2>/dev/null >> "$OUT/raw/urls.crawl"
+  fi
+  # robots.txt / sitemap.xml ourselves (katana's known-files fetch drops custom headers)
+  while read -r base; do
+    for kf in robots.txt sitemap.xml; do
+      body=$(curl -sS -k -f --max-time 15 -x "$PROXY" "${HDR[@]}" "${base%/}/$kf" 2>/dev/null) || continue
+      if [ "$kf" = robots.txt ]; then
+        grep -iE '^(dis)?allow:' <<<"$body" | awk '{print $2}' | grep '^/' | sed 's/[*$].*//' | sort -u | sed "s#^#${base%/}#" >> "$OUT/raw/urls.crawl"
+      else
+        grep -oE '<loc>[^<]+</loc>' <<<"$body" | sed -E 's#</?loc>##g' | head -5000 >> "$OUT/raw/urls.crawl"
+      fi
+    done
+    sleep "$(awk -v r="$RPS" 'BEGIN{printf "%.2f",(r>0)?1/r:1}')"
+  done < "$OUT/live.txt"
+  if has gau; then timeout 900 gau --subs --threads 2 "$apex" 2>/dev/null >> "$OUT/raw/urls.hist"
+  elif has waybackurls; then echo "$apex" | timeout 900 waybackurls 2>/dev/null >> "$OUT/raw/urls.hist"
+  else curl -sS --max-time 120 -A hackbot-recon \
+    "http://web.archive.org/cdx/search/cdx?url=*.${apex}/*&output=text&fl=original&collapse=urlkey&limit=100000" 2>/dev/null >> "$OUT/raw/urls.hist"; fi
+  NOISE='\.(png|jpe?g|gif|svg|woff2?|ttf|eot|ico|css|mp4|mp3|webp|avif)(\?|$)'
+  grep -vE "$NOISE" "$OUT/raw/urls.crawl" | sort -u | urlscope > "$OUT/urls.crawl.txt"
+  grep -vE "$NOISE" "$OUT/raw/urls.hist"  | sort -u | urlscope > "$OUT/urls.hist.txt"
+  sort -u "$OUT/urls.crawl.txt" "$OUT/urls.hist.txt" > "$OUT/urls.txt"
+  log "phase 6: $(cnt "$OUT/urls.txt") in-scope URLs ($(cnt "$OUT/urls.crawl.txt") crawled live, $(cnt "$OUT/urls.hist.txt") historical)"
+  status 6 urls done
+fi
+
+# ---------------------------------------------------------------- 7 js + endpoint probe
+if want 7 && ! done_ "$OUT/js.endpoints.txt"; then
+  log "phase 7: JavaScript collection, endpoint extraction, endpoint probing"
+  status 7 js running
+  JSCAP=$([ "$DEEP" = 1 ] && echo 1500 || echo 400)
+  # live-crawled JS first (what the app ships today), then historical JS on hosts that are still live
+  livehosts=$(sed -E 's#^(https?://[^/]+).*#\1#' "$OUT/live.txt" 2>/dev/null | sort -u)
+  { grep -iE '\.js(\?|$)' "$OUT/urls.crawl.txt" 2>/dev/null
+    grep -iE '\.js(\?|$)' "$OUT/urls.hist.txt" 2>/dev/null | grep -F "$livehosts" 2>/dev/null
+  } | awk '!seen[$0]++' | head -"$JSCAP" > "$OUT/js.urls.txt"
+  delay=$(awk -v r="$RPS" 'BEGIN{printf "%.2f", (r>0)?1/r:1}')
+  touch "$OUT/js/index.tsv"
+  while read -r u; do
+    f="$OUT/js/$(printf '%s' "$u" | md5sum | cut -c1-16).js"
+    [ -s "$f" ] && continue
+    # -f: don't save error pages as JS
+    curl -sS -k -f --max-time 20 -x "$PROXY" "${HDR[@]}" "$u" -o "$f" 2>/dev/null \
+      && printf '%s\t%s\n' "$(basename "$f")" "$u" >> "$OUT/js/index.tsv" || rm -f "$f"
+    sleep "$delay"
+  done < "$OUT/js.urls.txt"
+  # extract endpoints per file so relative paths can be resolved against the origin that served them
+  : > "$OUT/raw/js.ep"; : > "$OUT/raw/js.ep.abs"
+  while IFS=$'\t' read -r fn src; do
+    [ -s "$OUT/js/$fn" ] || continue
+    origin=$(sed -E 's#^(https?://[^/]+).*#\1#' <<<"$src")
+    if has jsluice; then jsluice urls "$OUT/js/$fn" 2>/dev/null | jq -r '.url'
+    else grep -hoE "[\"'\`](/[a-zA-Z0-9_./?=&%{}:-]{2,200}|https?://[a-zA-Z0-9._-]+\.[a-z]{2,}[a-zA-Z0-9_./?=&%{}:-]*)[\"'\`]" "$OUT/js/$fn" | tr -d "\"'\`"
+    fi | grep -vE '\.(png|jpe?g|gif|svg|css|woff2?)$' | while read -r ep; do
+      echo "$ep" >> "$OUT/raw/js.ep"
+      case "$ep" in http*://*) echo "$ep" ;; /*) echo "$origin$ep" ;; esac >> "$OUT/raw/js.ep.abs"
+    done
+  done < "$OUT/js/index.tsv"
+  sort -u "$OUT/raw/js.ep" > "$OUT/js.endpoints.txt"
+  grep -iE '/api/|/v[0-9]+/|graphql|internal|admin|debug|token|upload|export|webhook|callback|private|config' "$OUT/js.endpoints.txt" > "$OUT/js.endpoints.interesting.txt" || true
+  [ -x bin/secrets ] && bin/secrets "$OUT/js" > "$OUT/js.secrets.txt" 2>&1 || true
+  # probe: which crawled + JS-discovered endpoints really exist? (GET only, dangerous paths skipped)
+  { cat "$OUT/urls.crawl.txt"; sort -u "$OUT/raw/js.ep.abs" | urlscope; } | grep -viE "$DANGER" | grep -vE '\{|\$' \
+    | awk '!seen[$0]++' | head -$([ "$DEEP" = 1 ] && echo 8000 || echo 2500) > "$OUT/raw/probe.urls"
+  if [ -x "$HTTPX" ] && [ -s "$OUT/raw/probe.urls" ]; then
+    "$HTTPX" -l "$OUT/raw/probe.urls" -silent -rl "$RPS" -http-proxy "$PROXY" "${HDR[@]}" \
+      -status-code -title -content-length -content-type -location -json 2>/dev/null > "$OUT/endpoints.jsonl"
+    jq -r 'select(.status_code==401 or .status_code==403 or .status_code>=500) | "\(.status_code) \(.url) \(.title // "")"' \
+      "$OUT/endpoints.jsonl" 2>/dev/null >> "$OUT/interesting.status.txt"
+    sort -u -o "$OUT/interesting.status.txt" "$OUT/interesting.status.txt"
+  fi
+  log "phase 7: $(grep -c . "$OUT/js/index.tsv") JS files, $(cnt "$OUT/js.endpoints.txt") endpoints ($(cnt "$OUT/js.endpoints.interesting.txt") interesting), $(cnt "$OUT/endpoints.jsonl") probed live"
+  status 7 js done
+fi
+
+# ---------------------------------------------------------------- 8 params
+if want 8 && ! done_ "$OUT/params.txt"; then
+  log "phase 8: parameter inventory + bug-class buckets"
+  status 8 params running
+  cat "$OUT/urls.txt" "$OUT/js.endpoints.txt" 2>/dev/null | python3 -I -c '
+import sys,collections
+from urllib.parse import urlsplit,parse_qsl
+c=collections.Counter()
+for l in sys.stdin:
+    try: q=urlsplit(l.strip()).query
+    except Exception: continue
+    for k,_ in parse_qsl(q,keep_blank_values=True): c[k]+=1
+for k,n in c.most_common(): print(f"{n}\t{k}")' > "$OUT/params.txt"
+  mkdir -p "$OUT/buckets"
+  b() { grep -iE "[?&]($2)=" "$OUT/urls.txt" 2>/dev/null | sort -u > "$OUT/buckets/$1.txt"; }
+  b ssrf      'url|uri|dest|redirect_uri|callback|webhook|feed|host|domain|proxy|image_url|link|src|fetch|endpoint'
+  b redirect  'next|return|returnUrl|return_to|redirect|redir|goto|continue|target|r|u|forward|out'
+  b idor      'id|uid|user_id|userId|account|account_id|order|order_id|invoice|doc|document_id|customer|profile|tenant|org'
+  b lfi       'file|path|page|template|include|dir|doc|folder|download|filename|lang|view'
+  b sqli      'id|select|report|query|search|sort|order|column|filter|where|category|limit'
+  b xss       'q|s|search|query|keyword|name|message|comment|title|text|lang|error|msg'
+  b ssti      'template|preview|content|render|layout|theme|name|greeting'
+  b debug     'debug|test|admin|dev|env|config|trace|verbose|internal'
+  for f in "$OUT"/buckets/*.txt; do printf '  %-9s %s\n' "$(basename "$f" .txt)" "$(cnt "$f")"; done | tee -a "$LOG" >&2
+  log "phase 8: $(cnt "$OUT/params.txt") distinct parameters"
+  status 8 params done
+fi
+
+# ---------------------------------------------------------------- 9 nuclei
+if want 9 && ! done_ "$OUT/nuclei.jsonl" && has nuclei && [ -s "$OUT/live.txt" ]; then
+  log "phase 9: nuclei safe pass ($([ "$DEEP" = 1 ] && echo "full template set — slow" || echo "tech-aware + exposure/misconfig/takeover"))"
+  status 9 nuclei running
+  NSAFE=(-silent -rl "$RPS" -proxy "$PROXY" "${HDR[@]}" -exclude-tags dos,fuzz,intrusive,bruteforce -timeout 8 -mhe 15)
+  if [ "$DEEP" = 1 ]; then
+    # full template set (slow: hours at low RPS)
+    nuclei -l "$OUT/live.txt" "${NSAFE[@]}" -severity low,medium,high,critical -jsonl -o "$OUT/nuclei.jsonl" 2>/dev/null || true
+  else
+    # tech-aware: templates for the detected stack + always-valuable exposure/misconfig/takeover checks
+    nuclei -l "$OUT/live.txt" "${NSAFE[@]}" -as -jsonl -o "$OUT/raw/nuclei.as.jsonl" 2>/dev/null || true
+    nuclei -l "$OUT/live.txt" "${NSAFE[@]}" -tags exposure,misconfig,takeover,config,panel,exposed-panels,git,backup,debug,swagger,graphql \
+      -severity low,medium,high,critical -jsonl -o "$OUT/raw/nuclei.tags.jsonl" 2>/dev/null || true
+    cat "$OUT/raw/nuclei.as.jsonl" "$OUT/raw/nuclei.tags.jsonl" 2>/dev/null \
+      | jq -c 'select((.info.severity // "info") != "info" or ((.["template-id"] // "") | test("panel|swagger|graphql|git|env|backup|debug|exposed")))' \
+      | awk '!seen[$0]++' > "$OUT/nuclei.jsonl"
+  fi
+  log "phase 9: $(cnt "$OUT/nuclei.jsonl") nuclei signals"
+  status 9 nuclei done
+fi
+
+# ---------------------------------------------------------------- 10 report
+if want 10; then
+  log "phase 10: summary, KB leads, technique match"
+  status 10 report running
+  kbadd() { bin/scope-check "$1" >/dev/null 2>&1 && bin/kb add --target "$1" --url "$2" --title "$3" --class "$4" --status lead --notes "$5" >/dev/null 2>&1; }
+  [ -s "$OUT/nuclei.jsonl" ] && while read -r j; do
+    kbadd "$(jq -r '.host' <<<"$j")" "$(jq -r '.["matched-at"] // .matched_at // .host' <<<"$j")" \
+      "nuclei: $(jq -r '.["template-id"]' <<<"$j")" "nuclei/$(jq -r '.info.severity' <<<"$j")" "full-recon phase 9"
+  done < "$OUT/nuclei.jsonl"
+  [ -s "$OUT/takeover.nuclei.jsonl" ] && while read -r j; do
+    h=$(jq -r '.host' <<<"$j"); kbadd "$h" "$h" "subdomain takeover candidate" "takeover" "nuclei takeover template matched"
+  done < "$OUT/takeover.nuclei.jsonl"
+  tech="$(awk '{print $2}' "$OUT/tech.txt" 2>/dev/null | head -25 | tr '\n' ' ')"
+  [ -n "$tech" ] && bin/library match $tech > "$OUT/techniques.txt" 2>/dev/null
+  {
+    echo "# Full recon — $apex  ($(date -u +%F' '%H:%MZ))"
+    echo
+    echo "| asset | count | file |"; echo "|---|---|---|"
+    for p in "subdomains (passive, in scope):subs.passive.txt" "resolving hosts:resolved.txt" "dead names (history/takeover):unresolved.txt" \
+             "IPs:ips.txt" "CNAMEs:cnames.txt" "takeover candidates:takeover.candidates.txt" "open ports:ports.txt" \
+             "live web services:live.txt" "new names from TLS SANs:san.new.txt" "401/403/5xx:interesting.status.txt" \
+             "URLs:urls.txt" "URLs crawled live:urls.crawl.txt" "endpoints probed live:endpoints.jsonl" "JS files:js.urls.txt" "JS endpoints:js.endpoints.txt" "interesting JS endpoints:js.endpoints.interesting.txt" \
+             "parameters:params.txt" "nuclei signals:nuclei.jsonl"; do
+      echo "| ${p%%:*} | $(cnt "$OUT/${p##*:}") | \`${p##*:}\` |"
+    done
+    echo; echo "## Tech stack (top)"; echo '```'; head -20 "$OUT/tech.txt" 2>/dev/null; echo '```'
+    echo; echo "## Bug-class buckets (URLs with matching params)"
+    for f in "$OUT"/buckets/*.txt; do [ -f "$f" ] && echo "- $(basename "$f" .txt): $(cnt "$f")"; done
+    echo; echo "## Takeover candidates"; echo '```'; head -20 "$OUT/takeover.candidates.txt" 2>/dev/null; echo '```'
+    echo; echo "## 401/403/5xx (authz-bypass / error-leak material)"; echo '```'; head -25 "$OUT/interesting.status.txt" 2>/dev/null; echo '```'
+    echo; echo "## Disclosed techniques matching this stack"; echo '```'; head -15 "$OUT/techniques.txt" 2>/dev/null; echo '```'
+  } > "$OUT/summary.md"
+  if [ -s "$OUT/http.jsonl" ]; then
+    compact="$(jq -rc '{url:.url,status:.status_code,title:.title,tech:.tech,server:.webserver,len:.content_length}' "$OUT/http.jsonl" | head -150)"
+    bin/worker cheap "You are triaging bug-bounty recon. One JSON object per live endpoint.
+Output a markdown table ranked MOST interesting first: | url | status | why-interesting | bug-class-to-try |.
+Prioritize APIs/graphql, auth/SSO, admin/internal/staging, uploads, odd tech, 401/403. Deprioritize static/cdn/marketing. Max 40 rows. ONLY the table.
+
+$compact" > "$OUT/ranked.md" 2>/dev/null || true
+  fi
+  log "phase 10: summary -> $OUT/summary.md ; ranking -> $OUT/ranked.md"
+  status 10 report done
+  cat "$OUT/summary.md" | head -30
+fi
+status 11 complete complete
+log "=== done: $OUT ==="

@@ -1,0 +1,313 @@
+#!/usr/bin/env node
+/*
+ dom-xss-scan — DOM Invader-lite. Loads pages in Chrome (through Caido) with every
+ dangerous sink hooked, injects tagged canaries into each DOM source, and reports
+ when a canary reaches a sink — with the sink name, the value that arrived (so you
+ see which characters survived), and the JS stack (file:line) that did it.
+
+   dom-xss-scan <url> [...]            scan URLs (must be in scope)
+   dom-xss-scan -f urls.txt            scan a list (e.g. findings/recon/<apex>/live.txt)
+   options: --headful  --max N (default 50)  --out file (default findings/xss/dom.jsonl)  --no-pp
+
+ Sources tested per URL: every query param, a new param, location.hash (#x and #/x),
+ window.name, document.referrer, and postMessage (string + JSON shapes).
+ Also inventories message listeners and whether they check event.origin.
+Also (v2): request sinks (fetch/XHR/WebSocket/sendBeacon URL contains the canary -> CSPT
+candidate when it lands in the PATH), hashchange routing, prototype-pollution SOURCES
+(__proto__[x] / __proto__.x / constructor[prototype][x] in query AND hash -> ({}).x),
+and a FINGERPRINT record per page: library versions (jQuery, AngularJS, Angular, Vue,
+React/Next, DOMPurify, htmx, Alpine, Bootstrap, Lodash, Handlebars, Knockout, Ember, Dojo,
+RequireJS, PDF.js, GTM...), CSP header, Trusted Types — with the xss-gadgets commands to run.
+ Canaries are inert strings (hbx…<'">) — nothing is executed.
+*/
+const fs = require("fs"), path = require("path"), cp = require("child_process");
+const HERE = path.dirname(path.dirname(path.resolve(__filename)));
+
+function loadPlaywright() {
+  const cands = [process.env.HACKBOT_PLAYWRIGHT].filter(Boolean);
+  const npx = path.join(process.env.HOME, ".npm/_npx");
+  try {
+    for (const d of fs.readdirSync(npx)) {
+      const p = path.join(npx, d, "node_modules/playwright");
+      if (fs.existsSync(p)) cands.push(p);
+    }
+  } catch (e) {}
+  cands.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  for (const c of cands) { try { return require(c); } catch (e) {} }
+  try { return require("playwright"); } catch (e) {}
+  console.error("[dom-xss-scan] playwright not found — run the Playwright MCP once (npx @playwright/mcp) or set HACKBOT_PLAYWRIGHT");
+  process.exit(2);
+}
+
+const args = process.argv.slice(2);
+if (!args.length || args[0] === "-h" || args[0] === "--help") {
+  console.log(fs.readFileSync(__filename, "utf8").split("*/")[0].replace("/*", "")); process.exit(0);
+}
+const headful = args.includes("--headful");
+const max = args.includes("--max") ? +args[args.indexOf("--max") + 1] : 50;
+const noPP = args.includes("--no-pp");
+const outPath = args.includes("--out") ? args[args.indexOf("--out") + 1] : path.join(HERE, "findings/xss/dom.jsonl");
+let urls = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "-f") { urls.push(...fs.readFileSync(args[++i], "utf8").split("\n").map(s => s.trim()).filter(s => /^https?:\/\//.test(s))); continue; }
+  if (args[i] === "--max" || args[i] === "--out") { i++; continue; }
+  if (/^https?:\/\//.test(args[i])) urls.push(args[i]);
+}
+urls = [...new Set(urls)].slice(0, max);
+
+const inScope = u => {
+  try { cp.execFileSync(path.join(HERE, "bin/scope-check"), [new URL(u).hostname], { stdio: "ignore" }); return true; }
+  catch (e) { return false; }
+};
+const RPS = parseFloat(process.env.HACKBOT_RPS || "2") || 2;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rnd = () => Math.random().toString(36).slice(2, 8).padEnd(6, "0");
+
+// ---------------- hook injected before any page script runs ----------------
+const HOOK = `(() => {
+  if (window.__hbxHooked) return; window.__hbxHooked = true;
+  const rep = (sink, val) => {
+    try {
+      const s = String(val);
+      const m = s.match(/hbx[a-z0-9]{6}/);
+      if (!m) return;
+      const i = s.indexOf(m[0]);
+      window.__hbxReport && window.__hbxReport({ sink, tag: m[0], value: s.slice(Math.max(0, i - 80), i + 120),
+        stack: (new Error().stack || "").split("\\n").slice(2, 7).map(x => x.trim()).join(" | "), href: location.href });
+    } catch (e) {}
+  };
+  const wrapSetter = (proto, prop, name) => {
+    try {
+      const d = Object.getOwnPropertyDescriptor(proto, prop); if (!d || !d.set) return;
+      Object.defineProperty(proto, prop, { ...d, set(v) { rep(name, v); return d.set.call(this, v); } });
+    } catch (e) {}
+  };
+  const wrapFn = (obj, fn, name, argi = 0) => {
+    try {
+      const o = obj[fn]; if (typeof o !== "function") return;
+      obj[fn] = function (...a) { rep(name, a[argi]); return o.apply(this, a); };
+    } catch (e) {}
+  };
+  wrapSetter(Element.prototype, "innerHTML", "innerHTML");
+  wrapSetter(Element.prototype, "outerHTML", "outerHTML");
+  wrapSetter(HTMLIFrameElement.prototype, "srcdoc", "iframe.srcdoc");
+  wrapSetter(HTMLIFrameElement.prototype, "src", "iframe.src");
+  wrapSetter(HTMLScriptElement.prototype, "src", "script.src");
+  wrapSetter(HTMLScriptElement.prototype, "text", "script.text");
+  try { const d = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+    Object.defineProperty(Node.prototype, "textContent", { ...d, set(v) { if (this instanceof HTMLScriptElement) rep("script.textContent", v); return d.set.call(this, v); } }); } catch (e) {}
+  wrapSetter(HTMLAnchorElement.prototype, "href", "a.href");
+  wrapSetter(HTMLFormElement.prototype, "action", "form.action");
+  wrapSetter(HTMLEmbedElement.prototype, "src", "embed.src");
+  wrapSetter(HTMLObjectElement.prototype, "data", "object.data");
+  wrapFn(Element.prototype, "insertAdjacentHTML", "insertAdjacentHTML", 1);
+  wrapFn(Element.prototype, "setHTMLUnsafe", "setHTMLUnsafe");
+  wrapFn(Document.prototype, "write", "document.write");
+  wrapFn(Document.prototype, "writeln", "document.writeln");
+  wrapFn(Range.prototype, "createContextualFragment", "createContextualFragment");
+  wrapFn(window, "eval", "eval");
+  wrapFn(window, "setTimeout", "setTimeout(string)");
+  wrapFn(window, "setInterval", "setInterval(string)");
+  wrapFn(window, "open", "window.open");
+  wrapFn(Location.prototype, "assign", "location.assign");
+  wrapFn(Location.prototype, "replace", "location.replace");
+  // request sinks: canary in a request URL = CSPT / request-hijack candidate
+  try { const f = window.fetch; window.fetch = function (i, o) { rep("fetch(url)", typeof i === "string" ? i : (i && i.url) || String(i)); return f.apply(this, arguments); }; } catch (e) {}
+  try { const xo = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function (m, u) { rep("xhr.open(" + m + ")", u); return xo.apply(this, arguments); }; } catch (e) {}
+  wrapFn(Navigator.prototype, "sendBeacon", "sendBeacon(url)");
+  try { const WS = window.WebSocket; const W = function (u, p) { rep("WebSocket(url)", u); return p === undefined ? new WS(u) : new WS(u, p); }; W.prototype = WS.prototype; Object.assign(W, WS); window.WebSocket = W; } catch (e) {}
+  wrapFn(History.prototype, "pushState", "history.pushState(url)", 2);
+  wrapFn(History.prototype, "replaceState", "history.replaceState(url)", 2);
+  wrapFn(Storage.prototype, "setItem", "storage.setItem", 1);
+  wrapSetter(Document.prototype, "cookie", "document.cookie");
+  try { const F = window.Function; window.Function = function (...a) { a.forEach(x => rep("Function()", x)); return F.apply(this, a); }; window.Function.prototype = F.prototype; } catch (e) {}
+  const sa = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (n, v) {
+    const ln = String(n).toLowerCase();
+    if (ln.startsWith("on") || ["href","src","srcdoc","action","formaction","data","xlink:href","style"].includes(ln)) rep("setAttribute(" + ln + ")@" + this.tagName, v);
+    return sa.call(this, n, v);
+  };
+  // postMessage listener inventory
+  const ael = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (t, fn, o) {
+    if (t === "message" && typeof fn === "function") {
+      const src = Function.prototype.toString.call(fn);
+      window.__hbxReport && window.__hbxReport({ listener: true, checksOrigin: /\\.origin|origin\\s*[!=]==?|origin\\./.test(src),
+        snippet: src.slice(0, 300), stack: (new Error().stack || "").split("\\n").slice(2, 4).join(" | "), href: location.href });
+    }
+    return ael.call(this, t, fn, o);
+  };
+  // jQuery sinks, once jQuery appears
+  let jq = null;
+  const hookJQ = $ => {
+    if (!$ || !$.fn || $.fn.__hbx) return; $.fn.__hbx = true;
+    ["html","append","prepend","after","before","replaceWith","wrap","wrapAll","wrapInner","insertAfter","insertBefore"].forEach(f => {
+      const o = $.fn[f]; if (o) $.fn[f] = function (...a) { rep("jQuery." + f, a[0]); return o.apply(this, a); };
+    });
+    const pa = $.parseHTML; if (pa) $.parseHTML = function (...a) { rep("jQuery.parseHTML", a[0]); return pa.apply(this, a); };
+    const init = $.fn.init; if (init) { $.fn.init = function (s, ...r) { if (typeof s === "string") rep("jQuery(selector/html)", s); return new init(s, ...r); }; $.fn.init.prototype = init.prototype; }
+  };
+  for (const k of ["jQuery", "$"]) {
+    try {
+      let v = window[k];
+      Object.defineProperty(window, k, { configurable: true, get() { return v; }, set(x) { v = x; try { hookJQ(x); } catch (e) {} } });
+    } catch (e) {}
+  }
+})();`;
+
+const FP = `(() => { const v = {}; const t = (n, f) => { try { const r = f(); if (r) v[n] = String(r); } catch (e) {} };
+  const els = [...document.querySelectorAll("*")].slice(0, 3000);
+  t("jquery", () => window.jQuery && jQuery.fn && jQuery.fn.jquery);
+  t("jquery-ui", () => window.jQuery && jQuery.ui && jQuery.ui.version);
+  t("angularjs", () => window.angular && angular.version && angular.version.full);
+  t("angular", () => { const e = document.querySelector("[ng-version]"); return e && e.getAttribute("ng-version"); });
+  t("vue", () => (window.Vue && Vue.version) || (document.querySelector("[data-v-app]") && "3.x") || (els.some(e => e.__vue__) && "2.x") || (els.some(e => e.__vue_app__) && "3.x"));
+  t("react", () => (window.React && React.version) || (els.some(e => Object.keys(e).some(k => k.startsWith("__react"))) && "yes"));
+  t("next", () => window.__NEXT_DATA__ && ((window.next && next.version) || "yes"));
+  t("nuxt", () => (window.__NUXT__ || window.$nuxt) && "yes");
+  t("svelte", () => els.some(e => [...e.classList].some(c => c.startsWith("svelte-"))) && "yes");
+  t("dompurify", () => window.DOMPurify && DOMPurify.version);
+  t("htmx", () => window.htmx && htmx.version);
+  t("alpine", () => window.Alpine && (Alpine.version || "yes"));
+  t("bootstrap", () => (window.bootstrap && bootstrap.Tooltip && bootstrap.Tooltip.VERSION) || (window.jQuery && jQuery.fn.tooltip && jQuery.fn.tooltip.Constructor && jQuery.fn.tooltip.Constructor.VERSION));
+  t("lodash/underscore", () => window._ && _.VERSION);
+  t("handlebars", () => window.Handlebars && Handlebars.VERSION);
+  t("knockout", () => window.ko && ko.version);
+  t("ember", () => window.Ember && Ember.VERSION);
+  t("dojo", () => window.dojo && dojo.version && String(dojo.version));
+  t("requirejs", () => window.requirejs && requirejs.version);
+  t("backbone", () => window.Backbone && Backbone.VERSION);
+  t("mustache", () => window.Mustache && Mustache.version);
+  t("prototype", () => window.Prototype && Prototype.Version);
+  t("mootools", () => window.MooTools && MooTools.version);
+  t("polymer", () => window.Polymer && (Polymer.version || "yes"));
+  t("marked", () => window.marked && "yes");
+  t("mermaid", () => window.mermaid && "yes");
+  t("pdfjs", () => window.pdfjsLib && pdfjsLib.version);
+  t("gtm", () => window.google_tag_manager && Object.keys(google_tag_manager).filter(k => /^GTM-/.test(k)).join(","));
+  t("tealium", () => window.utag && "yes");
+  t("trusted-types", () => window.trustedTypes && trustedTypes.defaultPolicy && "default-policy-present");
+  t("webpack", () => Object.keys(window).find(k => /^webpackChunk|^webpackJsonp/.test(k)));
+  v.__scripts = [...document.scripts].map(s => s.src).filter(Boolean).slice(0, 80);
+  return v; })()`;
+const SUGGEST = { "angularjs": v => `xss-gadgets angular ${v} --csp`, "vue": v => `xss-gadgets vue ${String(v)[0]}`,
+  "jquery": () => "xss-gadgets pp jquery; xss-gadgets gadgets jquery", "jquery-ui": () => "xss-gadgets gadgets jqueryui",
+  "dompurify": v => `chapter 05 DOMPurify table (version ${v}) + check the sanitize() config`,
+  "bootstrap": () => "xss-gadgets gadgets bootstrap (data-template/data-content <3.4.1/<4.3.1)",
+  "knockout": () => "xss-gadgets gadgets knockout", "requirejs": () => "xss-gadgets gadgets requirejs",
+  "polymer": () => "xss-gadgets gadgets polymer", "ember": () => "xss-gadgets gadgets ember", "dojo": () => "xss-gadgets gadgets dojo",
+  "lodash/underscore": () => "xss-gadgets pp lodash; xss-gadgets gadgets underscore",
+  "htmx": () => "chapter 11: hx-on / hx-trigger eval gadgets", "alpine": () => "chapter 11: x-init / x-html gadgets",
+  "pdfjs": v => `CVE-2024-4367 if < 4.2.67 (have ${v})`, "gtm": () => "xss-gadgets pp google-tag-manager; check Custom HTML tags reading URL",
+  "tealium": () => "xss-gadgets pp tealium", "webpack": () => "DOM clobbering: <img name=currentScript src=//you/> (CVE-2024-43788) if auto publicPath",
+  "next": () => "chapter 13 G: Next.js cache poisoning headers", "react": () => "grep js/ for dangerouslySetInnerHTML / href={",
+  "trusted-types": () => "Trusted Types default policy present — inspect it (chapter 13 B)" };
+const LIBRX = /(jquery(?:-ui|\.ui)?|angular(?:js)?|vue|bootstrap|lodash|underscore|dompurify|purify|htmx|alpinejs|knockout|handlebars|ember|dojo|require|backbone|mustache|moment|prototype|mootools|pdf(?:\.worker)?)[^\/]*?[@\/.-]v?(\d+\.\d+(?:\.\d+)?)/i;
+
+(async () => {
+  const { chromium } = loadPlaywright();
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const out = fs.createWriteStream(outPath, { flags: "a" });
+  const proxy = "http://" + (process.env.CAIDO_PROXY || "127.0.0.1:8080");
+  const browser = await chromium.launch({ channel: process.env.HACKBOT_CHROME_CHANNEL || "chrome", headless: !headful, proxy: { server: proxy } });
+  const headers = {};
+  const bb = process.env.HACKBOT_BB_HEADER || "";
+  if (bb.includes(":")) headers[bb.split(":")[0].trim()] = bb.split(":").slice(1).join(":").trim();
+  let hits = 0;
+  for (const url of urls) {
+    if (!inScope(url)) { console.error("DENY  " + url); continue; }
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true, extraHTTPHeaders: headers });
+    let current = ""; const tags = {};   // canary tag -> the source it was injected into
+    await ctx.exposeBinding("__hbxReport", (_s, r) => {
+      const rec = Object.assign({ target: url, source: tags[r.tag] || current }, r);
+      if (r.listener) rec.kind = "message-listener";
+      else if (/^(fetch|xhr|WebSocket|sendBeacon)/.test(r.sink)) {
+        const i = r.value.indexOf(r.tag), q = r.value.indexOf("?");
+        rec.kind = (q === -1 || i < q) && /^(fetch|xhr)/.test(r.sink) ? "CSPT-CANDIDATE" : "REQUEST-SINK";
+        hits++;
+      } else if (/^(storage|document\.cookie|history)/.test(r.sink)) rec.kind = "STATE-WRITE";
+      else { rec.kind = "SINK-HIT"; hits++; }
+      out.write(JSON.stringify(rec) + "\n");
+      if (rec.kind !== "message-listener") console.log(`${rec.kind === "SINK-HIT" ? "HIT " : rec.kind}  ` + `${rec.source.padEnd(18)} -> ${r.sink.padEnd(26)} ${url}\n     value: ${r.value}\n     at: ${r.stack}`);
+    });
+    await ctx.addInitScript(HOOK);
+    const page = await ctx.newPage();
+    const nav = async (label, u, opts = {}) => {
+      current = label;
+      try { await page.goto(u, { waitUntil: "load", timeout: 25000, ...opts }); await sleep(1500); } catch (e) {}
+      await sleep(1000 / RPS);
+    };
+    const U = new URL(url);
+    // 0) clean baseline load: fingerprint libraries + capture CSP
+    current = "baseline";
+    try {
+      const resp = await page.goto(url, { waitUntil: "load", timeout: 25000 }); await sleep(1500);
+      const h = resp ? resp.headers() : {};
+      const fp = await page.evaluate(FP);
+      for (const s of fp.__scripts || []) { const m = s.match(LIBRX); if (m) { const k = m[1].toLowerCase().replace(/^purify$/, "dompurify").replace("jquery.ui", "jquery-ui").replace(/^angular(js)?$/, "angularjs-or-angular(src)"); if (!fp[k]) fp[k] = m[2] + " (from " + s.split("/").pop().slice(0, 40) + ")"; } }
+      const scripts = fp.__scripts; delete fp.__scripts;
+      const rec = { kind: "FINGERPRINT", target: url, libs: fp, csp: h["content-security-policy"] || "", csp_ro: h["content-security-policy-report-only"] || "",
+        coop: h["cross-origin-opener-policy"] || "", xfo: h["x-frame-options"] || "", scripts };
+      rec.next = Object.keys(fp).filter(k => SUGGEST[k]).map(k => SUGGEST[k](fp[k]));
+      if (rec.csp) rec.next.push(`xss-gadgets csp ${JSON.stringify(rec.csp)}`);
+      out.write(JSON.stringify(rec) + "\n");
+      console.log(`FP    ${url}\n     libs: ${Object.entries(fp).map(([k, v]) => k + "=" + v).join(", ") || "-"}\n     csp: ${rec.csp ? rec.csp.slice(0, 160) : "none"}`);
+      for (const n of rec.next) console.log("     next: " + n);
+    } catch (e) {}
+    await sleep(1000 / RPS);
+    // 1) each existing query param, plus a new one
+    const keys = [...U.searchParams.keys()];
+    for (const k of keys.concat(["hbxparam"])) {
+      const t = "hbx" + rnd(); tags[t] = "query:" + k; const u2 = new URL(url); u2.searchParams.set(k, t + "<'\">");
+      await nav("query:" + k, u2.toString());
+    }
+    // 2) hash
+    for (const pre of ["#", "#/"]) {    // fresh load each time (a same-document hash change would not re-run page scripts)
+      const t = "hbx" + rnd(); tags[t] = "hash" + pre.slice(1);
+      try { await page.goto("about:blank"); } catch (e) {}
+      await nav("hash" + pre.slice(1), url.split("#")[0] + pre + t + "<'\">");
+    }
+    // 2b) hashchange routing (in-page hash change after load)
+    { const t = "hbx" + rnd(); tags[t] = "hashchange"; current = "hashchange";
+      try { await page.evaluate(v => { location.hash = v; }, "#/" + t + "<'\">"); await sleep(1200); } catch (e) {} }
+    // 3) window.name (persists across navigation in the same tab)
+    { const t = "hbx" + rnd(); tags[t] = "window.name"; current = "window.name"; try { await page.goto("about:blank"); await page.evaluate(n => { window.name = n; }, t + "<'\">"); } catch (e) {} await nav("window.name", url); try { await page.evaluate(() => { window.name = ""; }); } catch (e) {} }
+    // 4) referrer
+    { const t = "hbx" + rnd(); tags[t] = "referrer"; await nav("referrer", url, { referer: "https://" + t + ".example/?" + t + "<'\">" }); }
+    // 5) postMessage shapes (same-origin sender — origin checks will pass here; review listener code)
+    current = "postMessage";
+    for (const shape of ["string", "json", "jsonstr"]) {
+      const tg = "hbx" + rnd(); tags[tg] = "postMessage:" + shape; const t = tg + "<'\">";
+      try {
+        await page.evaluate(([shape, t]) => {
+          const objs = { string: t, json: { data: t, html: t, message: t, url: t, type: t, action: t, payload: { html: t } }, jsonstr: JSON.stringify({ data: t, html: t, url: t, type: "hbx" }) };
+          window.postMessage(objs[shape], "*");
+        }, [shape, t]);
+        await sleep(800);
+      } catch (e) {}
+    }
+    // 6) prototype-pollution sources (query + hash). Inert: only defines Object.prototype.hbxp* = 1
+    if (!noPP) {
+      const keys = { hbxpa: "__proto__[x]", hbxpb: "__proto__.x", hbxpc: "constructor[prototype][x]", hbxpd: "constructor.prototype.x" };
+      const qs = "__proto__[hbxpa]=1&__proto__.hbxpb=1&constructor[prototype][hbxpc]=1&constructor.prototype.hbxpd=1";
+      const base = url.split("#")[0];
+      for (const [where, u] of [["query", base + (base.includes("?") ? "&" : "?") + qs], ["hash", base + "#" + qs], ["hash-q", base + "#?" + qs]]) {
+        try { await page.goto("about:blank"); } catch (e) {}
+        current = "pp:" + where; await nav("pp:" + where, u);
+        try {
+          const got = await page.evaluate(ks => ks.filter(k => ({})[k] !== undefined), Object.keys(keys));
+          if (got.length) {
+            const rec = { kind: "PP-SOURCE", target: url, source: where, syntax: got.map(k => keys[k]), test_url: u,
+              next: "xss-gadgets pp <libs from FINGERPRINT> — then a gadget payload (chapter 11 B)" };
+            hits++; out.write(JSON.stringify(rec) + "\n");
+            console.log(`PP-SOURCE ${where.padEnd(7)} ${rec.syntax.join(" , ")}  ${url}`);
+          }
+        } catch (e) {}
+      }
+    }
+    await ctx.close();
+  }
+  await browser.close();
+  out.end();
+  console.error(`[dom-xss-scan] ${urls.length} URL(s), ${hits} sink hit(s) -> ${outPath}`);
+})();

@@ -10,7 +10,7 @@ Exit code 0 and prints "ALLOW <host>" if every given host is in scope.
 Exit code 1 and prints "DENY  <host> (<reason>)" for the first host that is not.
 Designed to be called from skills, prompts, and shell pipelines.
 """
-import sys, os, fnmatch, re
+import sys, os, fnmatch, re, ipaddress
 
 SCOPE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scope.yaml")
 
@@ -49,8 +49,15 @@ def host_of(target):
 
 def matches(host, patterns):
     for p in patterns:
-        if fnmatch.fnmatch(host, p.lower()):
+        pl = p.lower()
+        if fnmatch.fnmatch(host, pl):
             return p
+        # CIDR entries (e.g. 164.5.0.0/17) match IP targets inside them
+        try:
+            if ipaddress.ip_address(host) in ipaddress.ip_network(pl, strict=False):
+                return p
+        except ValueError:
+            pass
     return None
 
 

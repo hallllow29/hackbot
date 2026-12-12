@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""xss-probe — map reflections for XSS: where does each parameter land, in which
+context, and which special characters survive unencoded.
+
+  xss-probe <url-with-params> [...]          probe these URLs
+  xss-probe -f urls.txt                      probe a list (e.g. findings/recon/<apex>/buckets/xss.txt)
+  xss-probe --guess <url>                    also try common reflected param names (q, search, redirect, ...)
+  xss-probe --headers <url>                  also test reflection of Referer / User-Agent / X-Forwarded-Host
+  options: --max N (urls, default 300)  --out file.jsonl (default findings/xss/probe.jsonl)
+
+Per param, two GETs at most: a plain canary (does it reflect?), then a char probe
+(which of  < > " ' ` \\ ( ) { } $ ; /  survive, and in what context).
+All traffic: scope-checked, via Caido ($CAIDO_PROXY), with $HACKBOT_BB_HEADER, at $HACKBOT_RPS.
+Harmless strings only — nothing here executes script.
+"""
+import json, os, random, re, ssl, string, subprocess, sys, time, urllib.parse, urllib.request
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROXY = "http://" + os.environ.get("CAIDO_PROXY", "127.0.0.1:8080")
+RPS = float(os.environ.get("HACKBOT_RPS", "2") or 2)
+HDR = os.environ.get("HACKBOT_BB_HEADER", "")
+GUESS = ["q", "s", "search", "query", "keyword", "term", "name", "id", "lang", "redirect", "redirect_uri",
+         "url", "next", "return", "returnUrl", "callback", "jsonp", "message", "msg", "error", "ref", "page",
+         "view", "type", "title", "text", "email", "utm_source", "utm_campaign", "debug"]
+CHARS = ['<', '>', '"', "'", '`', '\\', '(', ')', '{', '}', '$', ';', '/', '=']
+
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE  # Caido MITM
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": PROXY, "https": PROXY}),
+                                     urllib.request.HTTPSHandler(context=ctx))
+_last = [0.0]
+
+
+def gate(url):
+    host = urllib.parse.urlsplit(url).hostname or ""
+    r = subprocess.run([os.path.join(HERE, "bin", "scope-check"), host], capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def fetch(url, extra=None):
+    wait = 1.0 / RPS - (time.time() - _last[0])
+    if wait > 0:
+        time.sleep(wait)
+    _last[0] = time.time()
+    h = {"User-Agent": "Mozilla/5.0 hackbot-xss-probe"}
+    if HDR and ":" in HDR:
+        k, v = HDR.split(":", 1); h[k.strip()] = v.strip()
+    h.update(extra or {})
+    req = urllib.request.Request(url, headers=h)
+    try:
+        r = opener.open(req, timeout=20)
+        return r.status, dict(r.headers), r.read(2_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read(2_000_000).decode("utf-8", "replace")
+    except Exception as e:
+        return 0, {}, ""
+
+
+def canary():
+    return "hbx" + "".join(random.choice(string.ascii_lowercase + string.digits) for _ in range(6))
+
+
+def with_param(url, key, value, add=False):
+    u = urllib.parse.urlsplit(url)
+    q = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
+    if add or key not in [k for k, _ in q]:
+        q.append((key, value))
+    else:
+        q = [(k, value if k == key else v) for k, v in q]
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, urllib.parse.urlencode(q, safe="{}$`"), u.fragment))
+
+
+def attr_at_end(tag):
+    """Tokenize an open tag prefix; return (attr_name, quote) if the prefix ends inside an attribute value."""
+    i, n = 1, len(tag)
+    while i < n and not tag[i].isspace(): i += 1          # skip tag name
+    while i < n:
+        while i < n and (tag[i].isspace() or tag[i] == "/"): i += 1
+        st = i
+        while i < n and not tag[i].isspace() and tag[i] not in "=>": i += 1
+        name = tag[st:i].lower()
+        while i < n and tag[i].isspace(): i += 1
+        if i >= n:
+            return None
+        if tag[i] != "=":
+            continue
+        i += 1
+        while i < n and tag[i].isspace(): i += 1
+        if i >= n:
+            return (name, "")
+        if tag[i] in "\"'":
+            q = tag[i]; j = tag.find(q, i + 1)
+            if j == -1:
+                return (name, q)                           # still inside this quoted value
+            i = j + 1
+        else:
+            st = i
+            while i < n and not tag[i].isspace() and tag[i] != ">": i += 1
+            if i >= n:
+                return (name, "")
+    return None
+
+
+def contexts(body, c):
+    """Classify every occurrence of canary c in body."""
+    out = []
+    low = body.lower()
+    for m in re.finditer(re.escape(c), body):
+        i = m.start()
+        pre = low[:i]
+        # inside a raw-text / rcdata element?
+        def inside(tag):
+            o = pre.rfind("<" + tag); cl = pre.rfind("</" + tag)
+            return o != -1 and o > cl
+        if pre.rfind("<!--") > pre.rfind("-->"):
+            kind = "html-comment"
+        elif inside("script"):
+            seg = body[pre.rfind("<script"):i]
+            seg = seg[seg.find(">") + 1:]
+            # crude JS string-state tracking
+            q = None; esc = False
+            for ch in seg:
+                if esc: esc = False; continue
+                if ch == "\\": esc = True; continue
+                if q:
+                    if ch == q: q = None
+                elif ch in "'\"`": q = ch
+            kind = {"'": "js-string-single", '"': "js-string-double", "`": "js-template"}.get(q, "js-code")
+            if '"' + c in body[i - 1:i + len(c)] or re.search(r'json', seg[-200:], re.I):
+                kind += "(json?)"
+        elif inside("style"):
+            kind = "css"
+        elif inside("textarea") or inside("title"):
+            kind = "rcdata(" + ("textarea" if inside("textarea") else "title") + ")"
+        elif pre.rfind("<") > pre.rfind(">"):
+            tag = body[pre.rfind("<"):i]
+            name = re.match(r"<\s*([a-zA-Z0-9-]+)", tag)
+            am = attr_at_end(tag)
+            if am:
+                attr, quote = am
+                kind = "attr-" + {"'": "single", '"': "double", "": "unquoted"}[quote] + ":" + attr
+                if attr in ("href", "src", "action", "formaction", "data", "srcdoc", "xlink:href") or attr.startswith("on"):
+                    kind += "(dangerous-attr)"
+            else:
+                kind = "tag-inner"
+            if name:
+                kind += "@" + name.group(1).lower()
+        else:
+            kind = "html-text"
+        out.append(kind)
+    return out
+
+
+def survives(body, c):
+    res = {}
+    for ch in CHARS:
+        res[ch] = (c + ch + c) in body
+    return res
+
+
+def summarize_csp(h):
+    csp = next((v for k, v in h.items() if k.lower() == "content-security-policy"), "")
+    if not csp:
+        return "none"
+    notes = []
+    s = csp.lower()
+    if "script-src" not in s and "default-src" not in s: notes.append("no script-src")
+    if "'unsafe-inline'" in s and "nonce-" not in s and "sha" not in s: notes.append("unsafe-inline")
+    if "'unsafe-eval'" in s: notes.append("unsafe-eval")
+    if "strict-dynamic" in s: notes.append("strict-dynamic")
+    if "nonce-" in s: notes.append("nonce")
+    if "base-uri" not in s: notes.append("no base-uri")
+    if "object-src" not in s and "default-src" not in s: notes.append("no object-src")
+    if re.search(r"script-src[^;]*\*", s): notes.append("wildcard host")
+    for cdn in ("googleapis", "cdnjs", "jsdelivr", "unpkg", "gstatic", "cloudfront", "amazonaws"):
+        if cdn in s: notes.append("allows " + cdn)
+    return ",".join(notes) or "present"
+
+
+def verdict(kind, sv):
+    k = kind
+    if k.startswith("html-text") or k.startswith("tag-inner"):
+        return "LIKELY" if sv["<"] and sv[">"] else "encoded"
+    if k.startswith("attr-double"):
+        if "dangerous-attr" in k: return "CHECK javascript:/data: URI or event-handler value"
+        return "LIKELY" if sv['"'] else ("tag-break?" if sv["<"] else "encoded")
+    if k.startswith("attr-single"):
+        return "LIKELY" if sv["'"] else ("dangerous-attr" if "dangerous-attr" in k else "encoded")
+    if k.startswith("attr-unquoted"):
+        return "LIKELY (space/onX)"
+    if k.startswith("js-string-single"):
+        return "LIKELY" if sv["'"] or (sv["<"] and sv["/"]) else ("backslash-trick?" if sv["\\"] else "encoded")
+    if k.startswith("js-string-double"):
+        return "LIKELY" if sv['"'] or (sv["<"] and sv["/"]) else ("backslash-trick?" if sv["\\"] else "encoded")
+    if k.startswith("js-template"):
+        return "LIKELY" if (sv["$"] and sv["{"]) or sv["`"] else "encoded"
+    if k.startswith("js-code"):
+        return "LIKELY"
+    if k.startswith("rcdata"):
+        return "LIKELY" if sv["<"] and sv["/"] else "encoded"
+    if k.startswith("html-comment"):
+        return "LIKELY" if sv[">"] else "encoded"
+    if k.startswith("css"):
+        return "LIKELY" if sv["<"] and sv["/"] else "css-only"
+    return "?"
+
+
+def probe(url, guess=False, headers=False, out=None):
+    if not gate(url):
+        print(f"DENY  {url}", file=sys.stderr); return
+    params = [k for k, _ in urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query, keep_blank_values=True)]
+    tests = [(p, False) for p in params]
+    if guess:
+        tests += [(g, True) for g in GUESS if g not in params]
+    for p, add in tests:
+        c = canary()
+        st, h, body = fetch(with_param(url, p, c, add))
+        ctype = next((v for k, v in h.items() if k.lower() == "content-type"), "")
+        hdr_refl = [k for k, v in h.items() if c in v]
+        if c not in body and not hdr_refl:
+            continue
+        kinds = contexts(body, c)
+        c2 = canary()
+        probe_val = c2 + c2.join(CHARS) + c2
+        st2, h2, body2 = fetch(with_param(url, p, probe_val, add))
+        sv = survives(body2, c2)
+        rec = {"url": url, "param": p, "guessed": add, "status": st, "content_type": ctype,
+               "contexts": kinds, "header_reflection": hdr_refl,
+               "survive": "".join(ch for ch, ok in sv.items() if ok),
+               "encoded": "".join(ch for ch, ok in sv.items() if not ok),
+               "csp": summarize_csp(h),
+               "csp_raw": next((v for k, v in h.items() if k.lower() == "content-security-policy"), ""), "xfo": next((v for k, v in h.items() if k.lower() == "x-frame-options"), ""),
+               "verdicts": sorted({verdict(k, sv) for k in kinds}) if kinds else ["header-only"]}
+        if "html" not in ctype.lower() and kinds:
+            rec["verdicts"].append(f"non-HTML content-type ({ctype}) — needs sniffing/other renderer")
+        print(json.dumps(rec)); out and out.write(json.dumps(rec) + "\n")
+    if headers:
+        for hname in ("Referer", "User-Agent", "X-Forwarded-Host", "X-Forwarded-For", "X-Original-URL"):
+            c = canary()
+            val = ("https://" + c + ".example/") if hname == "Referer" else c
+            st, h, body = fetch(url, {hname: val})
+            if c in body:
+                rec = {"url": url, "header": hname, "contexts": contexts(body, c), "csp": summarize_csp(h),
+                       "note": "header reflected — self-only unless cached (check cache headers) or stored"}
+                rec["cache"] = {k: v for k, v in h.items() if k.lower() in ("cache-control", "age", "x-cache", "cf-cache-status", "vary")}
+                print(json.dumps(rec)); out and out.write(json.dumps(rec) + "\n")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__); return
+    guess = "--guess" in a; headers = "--headers" in a
+    mx = int(a[a.index("--max") + 1]) if "--max" in a else 300
+    outp = a[a.index("--out") + 1] if "--out" in a else os.path.join(HERE, "findings", "xss", "probe.jsonl")
+    urls = []
+    if "-f" in a:
+        with open(a[a.index("-f") + 1]) as f:
+            urls += [l.strip() for l in f if l.strip().startswith("http")]
+    skip = {"-f", "--max", "--out"}
+    i = 0
+    while i < len(a):
+        if a[i] in skip: i += 2; continue
+        if a[i].startswith("http"): urls.append(a[i])
+        i += 1
+    # one probe per (host, path, param-set) — same endpoint with different values is redundant
+    seen, uniq = set(), []
+    for u in urls:
+        s = urllib.parse.urlsplit(u)
+        key = (s.netloc, s.path, tuple(sorted(k for k, _ in urllib.parse.parse_qsl(s.query, keep_blank_values=True))))
+        if key not in seen:
+            seen.add(key); uniq.append(u)
+    os.makedirs(os.path.dirname(outp), exist_ok=True)
+    with open(outp, "a") as out:
+        for u in uniq[:mx]:
+            probe(u, guess, headers, out)
+    print(f"[xss-probe] {min(len(uniq), mx)} endpoints probed -> {outp}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

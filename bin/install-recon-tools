@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# install-recon-tools — install the recon toolchain full-recon uses (user-level, no sudo).
+# Go tools land in ~/go/bin. Re-run any time to update. Already-present tools are skipped
+# unless you pass --update.
+set -uo pipefail
+UPDATE=0; [ "${1:-}" = "--update" ] && UPDATE=1
+command -v go >/dev/null || { echo "go is required (apt install golang-go)"; exit 1; }
+export PATH="$HOME/go/bin:$PATH"
+
+tools=(
+  "subfinder   github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest"
+  "httpx       github.com/projectdiscovery/httpx/cmd/httpx@latest"
+  "dnsx        github.com/projectdiscovery/dnsx/cmd/dnsx@latest"
+  "alterx      github.com/projectdiscovery/alterx/cmd/alterx@latest"
+  "naabu       github.com/projectdiscovery/naabu/v2/cmd/naabu@latest"
+  "katana      github.com/projectdiscovery/katana/cmd/katana@latest"
+  "nuclei      github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest"
+  "chaos       github.com/projectdiscovery/chaos-client/cmd/chaos@latest"
+  "puredns     github.com/d3mondev/puredns/v2@latest"
+  "gau         github.com/lc/gau/v2/cmd/gau@latest"
+  "waybackurls github.com/tomnomnom/waybackurls@latest"
+  "unfurl      github.com/tomnomnom/unfurl@latest"
+  "jsluice     github.com/BishopFox/jsluice/cmd/jsluice@latest"
+  "github-subdomains github.com/gwen001/github-subdomains@latest"
+  "tlsx        github.com/projectdiscovery/tlsx/cmd/tlsx@latest"
+  "cdncheck    github.com/projectdiscovery/cdncheck/cmd/cdncheck@latest"
+  "asnmap      github.com/projectdiscovery/asnmap/cmd/asnmap@latest"
+  "mapcidr     github.com/projectdiscovery/mapcidr/cmd/mapcidr@latest"
+  "gotator     github.com/Josue87/gotator@latest"
+  "csprecon    github.com/edoardottt/csprecon/cmd/csprecon@latest"
+  "sourcemapper github.com/denandz/sourcemapper@latest"
+  "shortscan   github.com/bitquark/shortscan/cmd/shortscan@latest"
+  "gowitness   github.com/sensepost/gowitness@latest"
+  "anew        github.com/tomnomnom/anew@latest"
+  "dalfox      github.com/hahwul/dalfox/v2@latest"
+)
+for t in "${tools[@]}"; do
+  name=${t%% *}; pkg=${t##* }
+  if [ "$UPDATE" = 0 ] && [ -x "$HOME/go/bin/$name" ]; then echo "[=] $name"; continue; fi
+  echo "[+] $name"
+  # naabu needs libpcap headers: sudo apt install libpcap-dev
+  go install -v "$pkg" >/dev/null 2>&1 || echo "    ! $name failed$([ "$name" = naabu ] && echo ' (needs libpcap-dev)')"
+done
+# python tools (isolated via pipx)
+if command -v pipx >/dev/null; then
+  for py in arjun waymore; do
+    if [ "$UPDATE" = 1 ] || ! command -v "$py" >/dev/null; then echo "[+] $py (pipx)"; pipx install --force "$py" >/dev/null 2>&1 || echo "    ! $py failed"; else echo "[=] $py"; fi
+  done
+fi
+# xss-agent research corpus (GitHub only; gitignored)
+if [ "$UPDATE" = 1 ]; then "$(dirname "$0")/xss-corpus" --update || echo "    ! xss-corpus failed"
+else "$(dirname "$0")/xss-corpus" || echo "    ! xss-corpus failed"; fi
+command -v massdns >/dev/null || echo "[!] puredns needs massdns: sudo apt install massdns"
+command -v nuclei >/dev/null && nuclei -update-templates -silent >/dev/null 2>&1 && echo "[+] nuclei templates updated"
+echo
+echo "NOTE: ~/.local/bin/httpx is the unrelated Python httpx; hackbot uses ~/go/bin/httpx explicitly."
+echo "Optional API keys (put in env.sh): PDCP_API_KEY (chaos), GITHUB_TOKEN (github-subdomains),"
+echo "and subfinder provider keys in ~/.config/subfinder/provider-config.yaml — more keys = more subdomains."

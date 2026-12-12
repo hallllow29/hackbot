@@ -22,3 +22,6 @@ export STRIX_MAX_BUDGET="10"
 export STRIX_MAX_TURNS="250"
 
 export PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bin:$PATH"
+
+# Blind-XSS collector YOU own (self-hosted XSS Hunter / ezXSS), used by xss-agent only where allowed
+export XSS_COLLECTOR=""

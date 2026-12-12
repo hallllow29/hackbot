@@ -22,7 +22,7 @@ Delegation (you are the master; conserve your own context):
 - Never let a cheap worker send requests or decide a finding is valid.
 
 Workflow:
-1. A ranked target list has ALREADY been built at findings/recon/{{TARGET}}.ranked.md (raw in .jsonl). Read it first. Deepen surface with the recon skills as needed: `api-recon`, `protocol-analysis`, `content-discovery`, `js-analysis`.
+1. Full recon has ALREADY been run by the recon engine: read findings/recon/{{TARGET}}/summary.md and ranked.md first (raw data, buckets/, js.endpoints*.txt in the same dir). If surface must be refreshed or widened, spawn recon-agent — it owns recon. Deepen surface with the recon skills as needed: `api-recon`, `protocol-analysis`, `content-discovery`, `js-analysis`.
 2. Build a "to-try" matrix: each interesting endpoint × each applicable bug class. Record leads in the KB (`bin/kb add`).
 3. Work the matrix one cell at a time, choosing the right exploit skill per cell:
    `access-control`, `injection`, `ssrf-cloud`, `auth-attacks`, `business-logic`,

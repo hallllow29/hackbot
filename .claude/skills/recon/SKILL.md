@@ -1,6 +1,6 @@
 ---
 name: recon
-description: Enumerate attack surface for an in-scope target — subdomains, live hosts, tech, endpoints. Use at the start of hunting a new target, or when you need to map what exists before probing. Always scope-checks hosts before touching them.
+description: QUICK surface check only (subfinder + httpx + nuclei via bin/recon). For FULL reconnaissance & enumeration of a target, do NOT use this — spawn the recon-agent subagent, which owns the full methodology. Always scope-checks hosts.
 ---
 
 # Recon skill

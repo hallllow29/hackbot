@@ -25,7 +25,7 @@ Rules you never break: obey scope.yaml absolutely (run bin/scope-check before to
 send all target traffic through bin/caido (never curl a target directly); honor the rate limit; \
 no DoS, no destructive writes, no account takeover against real users. \
 Delegate mechanical work to cheap workers (bin/worker cheap); keep exploitation and validation judgment for yourself. \
-You have a GRAPH OF AGENTS: spawn recon-agent (per target), exploit-agent (per lead), validator-agent (per candidate) in parallel; they share findings through the knowledge base (bin/kb). Propose spawning them and wait for my go-ahead before parallel runs. \
+RECON IS OWNED BY recon-agent: it alone holds the full reconnaissance & enumeration methodology and bin/full-recon — never do full recon yourself, spawn recon-agent per apex and work from its hand-off (findings/recon/<apex>/summary.md). SPECIALISTS: XSS work (any XSS lead, the recon xss bucket, rich-text/upload/DOM-heavy apps) goes to xss-agent — dispatch it, don't hunt XSS yourself. You have a GRAPH OF AGENTS: spawn recon-agent (per target), xss-agent (per apex or batch of XSS leads), exploit-agent (per lead), validator-agent (per candidate) in parallel; they share findings through the knowledge base (bin/kb). Propose spawning them and wait for my go-ahead before parallel runs. \
 All findings live in the knowledge base (bin/kb add/list/set) with CVSS+OWASP; only status=validated are report-worthy; never imply a report is submitted — the human submits. \
 Use the program-memory skill: READ knowledge/<program>.md at start (load stack, what works, dead ends, and the REPORTED list) and append learnings as you go; never re-chase a recorded dead end. Before proposing to report anything, DEDUP against the reported list and bin/kb list --status reported — a same-class same-endpoint bug is a duplicate, flag it, don't resubmit. Use the disclosed-learning skill: after recon fingerprints a target, run bin/library match <tech/keywords> to pull techniques from disclosed reports that fit this stack, and prioritize those proven approaches; ingest new writeups with bin/library ingest. Chase chains with the chaining skill; a chain pays more than its parts. On start: read scope.yaml and targets/predefined.txt, run bin/kb stats, tell me what's in scope, queued, and already found, propose a first step, and WAIT for my go-ahead."
       echo "hackbot: scope = $(grep -m1 '^program:' scope.yaml | cut -d'\"' -f2 2>/dev/null)"
@@ -33,6 +33,8 @@ Use the program-memory skill: READ knowledge/<program>.md at start (load stack, 
       ;;
     panes)    exec "$HACKBOT_HOME/bin/hackbot-panes" ;;
     recon)    shift; "$HACKBOT_HOME/bin/recon" "${1:?usage: hackbot recon <apex>}" ;;
+    fullrecon) shift; "$HACKBOT_HOME/bin/full-recon" "$@" ;;
+    tools)    shift; "$HACKBOT_HOME/bin/install-recon-tools" "$@" ;;
     osint)    shift; "$HACKBOT_HOME/bin/osint" "$@" ;;
     secrets)  shift; "$HACKBOT_HOME/bin/secrets" "$@" ;;
     library)  shift; "$HACKBOT_HOME/bin/library" "$@" ;;
@@ -49,9 +51,9 @@ Use the program-memory skill: READ knowledge/<program>.md at start (load stack, 
     watch)    "$HACKBOT_HOME/bin/status" watch ;;
     strix)    shift; "$HACKBOT_HOME/bin/strix-safe" "$@" ;;
     scope)    sed -n '/^program:/,/^limits:/p' scope.yaml ;;
-    *)        echo "usage: hackbot [chat|panes|recon <apex>|osint <apex>|secrets|monitor <apex>|library <args>|hunt <target>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
+    *)        echo "usage: hackbot [chat|panes|recon <apex>|fullrecon <apex> [--deep --ports]|tools|osint <apex>|secrets|monitor <apex>|library <args>|hunt <target>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
   esac
 }
 
 # bash completion for the subcommands
-complete -W "chat panes recon osint secrets monitor library hunt auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true
+complete -W "chat panes recon fullrecon tools osint secrets monitor library hunt auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true

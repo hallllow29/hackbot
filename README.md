@@ -111,7 +111,10 @@ source /path/to/hackbot/hackbot.rc
 ```
 hackbot               orchestrator session: reads scope, KB, program memory and queue, proposes a plan, waits for you
 hackbot panes         tmux cockpit with four Claude panes: recon, hacking + Caido, JS analysis, notes
-hackbot recon <apex>  enumerate, scope-filter and rank attack surface for one apex
+hackbot recon <apex>  quick look: subfinder + httpx + nuclei, ranked
+hackbot fullrecon <apex> [--deep] [--ports] [--phases 1,2] [--force]
+                      complete 10-phase recon engine -> findings/recon/<apex>/summary.md (resumable)
+hackbot tools         install/update the recon toolchain (go tools into ~/go/bin)
 hackbot osint <apex>  deep passive recon: crt.sh subdomains + Wayback URLs, scope-filtered
 hackbot secrets       trufflehog + regex sweep for leaked keys/tokens in collected data
 hackbot monitor <apex> diff assets vs the last snapshot and surface NEW ones (add --recon to auto-recon them)
@@ -157,7 +160,8 @@ kb stats
 
 | Agent | Model | Role |
 |---|---|---|
-| `recon-agent` | Sonnet | Maps one target: subdomains, live hosts, tech, endpoints, nuclei signals. Writes leads to the KB. |
+| `recon-agent` | Sonnet | **The only recon agent.** Holds the full reconnaissance & enumeration methodology inline (not as a shared skill, so no other agent loads it) and drives `bin/full-recon`: horizontal roots, passive + brute + permutation DNS, takeovers, ports (opt-in), HTTP fingerprinting, URLs, JS, params, nuclei. Hands ranked leads to the KB. |
+| `xss-agent` | Opus | **XSS specialist.** Private 14-chapter library (contexts, DOM/postMessage/CSPT/clobbering/prototype pollution, CSP bypass, sanitizers & mXSS + DOMPurify bypass history, WAF evasion, obscure vectors, XS-Leaks, script gadgets per framework, scriptless CSS/dangling-markup exfil, 2023–2026 research, impact/ATO). Uses `bin/xss-probe` (reflection context mapper), `bin/dom-xss-scan` (DOM Invader-style sink hooking in Chrome) and `bin/xss-gadgets` (offline query engine over ~2,200 vectors: events, payloads by blocked chars, CSP analyser + allowlisted-host gadgets, AngularJS/Vue by version, prototype-pollution gadgets, script gadgets, XS-Leaks; corpus fetched by `bin/xss-corpus`, gitignored). Proves in the browser, writes candidates. |
 | `exploit-agent` | Opus | Takes one lead and tests one hypothesis at a time, non-destructively, through the proxy. |
 | `validator-agent` | Opus | Reproduces a candidate from scratch and tries to prove it is a false positive. Uses the browser for XSS/DOM proof. |
 
@@ -167,7 +171,7 @@ The `validator-agent` also builds a triager-ready PoC (`bin/poc`) on every promo
 
 | Skill | Purpose |
 |---|---|
-| `recon` | Scope-gated surface mapping with subfinder and httpx. |
+| `recon` | Quick surface check only (subfinder + httpx + nuclei). Full recon is delegated to `recon-agent`. |
 | `deep-recon` | crt.sh, Wayback, leaked secrets, forgotten dev/staging hosts, archived params. |
 | `api-recon` | REST/OpenAPI/Swagger, GraphQL introspection + field mining, gRPC, Postman. |
 | `content-discovery` | Hidden paths, parameters, vhosts, backups and debug surfaces. |

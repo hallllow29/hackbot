@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""xss-gadgets — offline query engine over the XSS / XS-Leaks research corpus.
+
+Never touches the network or a target. The corpus is fetched by `bin/xss-corpus`.
+
+  xss-gadgets build                         # (re)build corpus/index.json from corpus/src
+  xss-gadgets stats
+  xss-gadgets events  [--auto] [--tag svg] [--browser chrome] [--grep toggle]
+  xss-gadgets payloads [--cat restricted_characters] [--avoid '()`'] [--need 'svg'] \
+                       [--browser chrome] [--context js_string_single] [--max-len 60]
+  xss-gadgets csp "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net"
+  xss-gadgets csp --file headers.txt        # raw response headers; every CSP header is analysed
+  xss-gadgets pp [jquery lodash ...]        # prototype-pollution sources + gadgets
+  xss-gadgets angular [1.5.8]               # AngularJS sandbox escapes valid for a version
+  xss-gadgets vue [2|3]
+  xss-gadgets gadgets [knockout|--mitigation strict-dynamic]  # script gadgets per framework
+  xss-gadgets leaks [term]                  # XS-Leaks techniques (+ --show <slug>)
+  xss-gadgets search 'regex'                # grep the whole corpus (incl. PayloadsAllTheThings)
+
+Add --json to any query for machine-readable output.
+"""
+import json, os, re, sys, glob, urllib.parse
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CORPUS = os.path.join(ROOT, ".claude", "agent-data", "xss-agent", "corpus")
+SRC = os.path.join(CORPUS, "src")
+INDEX = os.path.join(CORPUS, "index.json")
+
+# ---------------------------------------------------------------- curated (ours, always present)
+# Hosts that let ANYONE serve script / host a library -> an allowlisted one is a CSP bypass.
+OPEN_HOSTS = {
+    "cdnjs.cloudflare.com": "any cdnjs library: AngularJS (ng-csp sandbox-free), prototype.js, etc. See `xss-gadgets angular`",
+    "cdn.jsdelivr.net": "ANY npm package or GitHub repo file (/npm/<pkg>, /gh/<user>/<repo>/file.js) -> publish your own",
+    "unpkg.com": "ANY npm package -> publish your own package",
+    "ajax.googleapis.com": "hosted AngularJS / jQuery / Prototype -> AngularJS CSP bypass",
+    "code.angularjs.org": "every AngularJS build",
+    "www.googletagmanager.com": "gtm.js?id=GTM-<YOUR-CONTAINER> runs YOUR Custom HTML tags",
+    "googletagmanager.com": "gtm.js?id=GTM-<YOUR-CONTAINER> runs YOUR Custom HTML tags",
+    "storage.googleapis.com": "anyone's GCS bucket (/your-bucket/x.js)",
+    "s3.amazonaws.com": "anyone's S3 bucket (/your-bucket/x.js)",
+    "*.s3.amazonaws.com": "anyone's S3 bucket",
+    "*.cloudfront.net": "anyone's CloudFront distribution",
+    "*.amazonaws.com": "S3 / API Gateway / Lambda URLs — anyone can host",
+    "*.azureedge.net": "anyone's Azure CDN endpoint",
+    "*.blob.core.windows.net": "anyone's Azure blob container",
+    "*.web.app": "anyone's Firebase Hosting site", "*.firebaseapp.com": "anyone's Firebase Hosting site",
+    "*.appspot.com": "anyone's App Engine app", "*.herokuapp.com": "anyone's Heroku app",
+    "*.vercel.app": "anyone's Vercel app", "*.netlify.app": "anyone's Netlify site",
+    "*.github.io": "anyone's GitHub Pages", "*.githubusercontent.com": "raw is text/plain+nosniff (blocked) but check user-images/objects",
+    "*.googleusercontent.com": "user content (Sites, Apps Script, Drive previews)",
+    "*.pages.dev": "anyone's Cloudflare Pages", "*.workers.dev": "anyone's Cloudflare Worker (any Content-Type you want)",
+    "*.ngrok.io": "attacker tunnels", "*.ngrok-free.app": "attacker tunnels",
+    "*.google.com": "JSONP (www.google.com/complete/search?...&callback=) + many gadgets",
+    "www.google.com": "JSONP: /complete/search?client=chrome&q=x&callback=alert",
+    "*.gstatic.com": "hosts old libraries incl. AngularJS on some paths",
+    "*.yandex.ru": "JSONP endpoints", "*.vk.com": "JSONP endpoints", "api.vk.com": "JSONP",
+    "*.hcaptcha.com": "check prototype-pollution gadget (xss-gadgets pp hcaptcha)",
+    "www.recaptcha.net": "reCAPTCHA PP gadget (xss-gadgets pp recaptcha)",
+}
+FRAMEWORK_LOADER_NOTE = ("strict-dynamic: any trusted script that builds <script> from DOM data is a gadget "
+                         "(jQuery .html()/$(), RequireJS data-main, Closure base path, Bootstrap/jQuery-UI "
+                         "templates, Knockout data-bind, Ember x-handlebars, webpack publicPath via clobbered "
+                         "document.currentScript). See `xss-gadgets gadgets --mitigation strict-dynamic`.")
+
+# ---------------------------------------------------------------- helpers
+def die(m, code=1):
+    print(m, file=sys.stderr); sys.exit(code)
+
+def load():
+    if not os.path.exists(INDEX):
+        die("corpus index missing — run: bin/xss-corpus   (downloads sources from GitHub, then builds)")
+    with open(INDEX) as f:
+        return json.load(f)
+
+def out(rows, as_json, fmt):
+    if as_json:
+        print(json.dumps(rows, indent=1)); return
+    for r in rows:
+        print(fmt(r))
+    sys.stdout.flush()
+    print(f"\n[{len(rows)} result(s)]", file=sys.stderr)
+
+def opt(args, name, default=None, flag=False):
+    if name in args:
+        i = args.index(name)
+        if flag:
+            args.pop(i); return True
+        if i + 1 >= len(args):
+            die(f"{name} needs a value")
+        v = args[i + 1]; del args[i:i + 2]; return v
+    return False if flag else default
+
+def vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
+
+# ---------------------------------------------------------------- build
+def build():
+    idx = {"events": [], "payloads": [], "angular": [], "vue": [], "pp": [], "csp_hosts": [],
+           "script_gadgets": [], "leaks": [], "patt_files": [], "sources": {}}
+    ps = os.path.join(SRC, "portswigger-xss", "json")
+    if os.path.isdir(ps):
+        ev = json.load(open(os.path.join(ps, "events.json")))
+        for name, e in ev.items():
+            for t in e.get("tags", []):
+                idx["events"].append({"event": name, "desc": e.get("description", ""), "tag": t["tag"],
+                                      "code": t["code"], "browsers": t.get("browsers", []),
+                                      "interaction": t.get("interaction", True), "hash": t.get("hash", "")})
+        for f in sorted(glob.glob(os.path.join(ps, "*.json"))):
+            cat = os.path.basename(f)[:-5]
+            if cat in ("events", "angularjs", "vuejs", "prototype-pollution", "impossible"):
+                continue
+            for p in json.load(open(f)):
+                idx["payloads"].append({"cat": cat, "desc": p.get("description", ""), "code": p.get("code", ""),
+                                        "browsers": p.get("browsers", []), "context": p.get("context", ""),
+                                        "ctype": p.get("content-type", "")})
+        for a in json.load(open(os.path.join(ps, "angularjs.json"))):
+            idx["angular"].append({"range": a.get("versionRange", ""), "version": a.get("version", ""),
+                                   "vector": a["vector"], "csp": a.get("csp", False), "type": a.get("type", ""),
+                                   "hash": a.get("hash", "")})
+        for v in json.load(open(os.path.join(ps, "vuejs.json"))):
+            idx["vue"].append({"version": v.get("version"), "vector": v["vector"], "csp": v.get("csp", False),
+                               "type": v.get("type", "")})
+        for p in json.load(open(os.path.join(ps, "prototype-pollution.json"))):
+            idx["pp"].append({"kind": "gadget", "lib": p["library"], "payload": p["payload"],
+                              "version": p.get("version", ""), "fingerprint": p.get("fingerprint", ""),
+                              "src": "portswigger"})
+        idx["sources"]["portswigger-xss"] = True
+
+    bf = os.path.join(SRC, "pp-blackfan", "README.md")
+    if os.path.exists(bf):
+        section = None
+        for line in open(bf):
+            if line.startswith("## "):
+                section = line[3:].strip().lower()
+            if not line.startswith("| ") or line.startswith("| Name") or set(line.strip()) <= set("|-: "):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) < 2:
+                continue
+            name = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cells[0]).replace("<br>", " ")
+            payload = re.sub(r"`", "", cells[1]).replace("<br>", "  ")
+            kind = "source" if "pollution" in (section or "") else "gadget"
+            impact = cells[2] if kind == "gadget" and len(cells) > 2 else ""
+            idx["pp"].append({"kind": kind, "lib": re.sub(r"<[^>]+>", "", name), "payload": payload,
+                              "impact": impact, "version": "", "src": "blackfan"})
+        idx["sources"]["pp-blackfan"] = True
+
+    tsv = os.path.join(SRC, "cspbypass", "data.tsv")
+    if os.path.exists(tsv):
+        for i, line in enumerate(open(tsv, encoding="utf-8", errors="replace")):
+            if i == 0 or "\t" not in line:
+                continue
+            d, code = line.rstrip("\n").split("\t", 1)
+            idx["csp_hosts"].append({"domain": d.strip().lower(), "code": code.strip(), "src": "cspbypass"})
+        idx["sources"]["cspbypass"] = True
+    jb = os.path.join(SRC, "jsonbee", "jsonp.txt")
+    if os.path.exists(jb):
+        for line in open(jb, encoding="utf-8", errors="replace"):
+            m = re.search(r'src=["\']?(https?://[^"\' >]+)', line)
+            if m:
+                host = urllib.parse.urlsplit(m.group(1)).hostname or ""
+                idx["csp_hosts"].append({"domain": host.lower(), "code": line.strip(), "src": "jsonbee"})
+        idx["sources"]["jsonbee"] = True
+
+    sg = os.path.join(SRC, "script-gadgets", "script-gadgets", "repo")
+    names = {"csp/sd": "strict-dynamic", "csp/wh": "csp-whitelist/nonce", "csp/ue": "unsafe-eval"}
+    for f in sorted(glob.glob(os.path.join(sg, "*", "*", "*_exploit*"))):
+        rel = os.path.relpath(f, sg)
+        grp = "/".join(rel.split("/")[:2])
+        mitig = names.get(grp, grp.replace("/", ":"))
+        fw = os.path.basename(f).split("_exploit")[0]
+        txt = open(f, encoding="utf-8", errors="replace").read()
+        payloads = re.findall(r"<<<'?PAYLOAD'?\n(.*?)\nPAYLOAD;", txt, re.S)
+        if not payloads:
+            for m in re.findall(r"inj=([^\"'>]+(?:'[^']*'[^\"'>]*)*)", txt):
+                payloads.append(urllib.parse.unquote(m))
+        for p in payloads:
+            idx["script_gadgets"].append({"framework": fw, "mitigation": mitig, "payload": p.strip(),
+                                          "file": rel})
+    if idx["script_gadgets"]:
+        idx["sources"]["script-gadgets"] = True
+
+    lw = os.path.join(SRC, "xsleaks-wiki", "content", "docs", "attacks")
+    for f in sorted(glob.glob(os.path.join(lw, "**", "*.md"), recursive=True)):
+        if f.endswith("_index.md"):
+            continue
+        txt = open(f, encoding="utf-8").read()
+        fm = re.match(r"\+\+\+(.*?)\+\+\+", txt, re.S)
+        meta = fm.group(1) if fm else ""
+        title = re.search(r'title\s*=\s*"([^"]+)"', meta)
+        def arr(key):
+            m = re.search(key + r"\s*=\s*\[(.*?)\]", meta, re.S)
+            return re.findall(r'"([^"]+)"', m.group(1)) if m else []
+        body = txt[fm.end():] if fm else txt
+        first = next((p.strip() for p in body.split("\n\n") if p.strip() and not p.strip().startswith(("{{", "#"))), "")
+        idx["leaks"].append({"slug": os.path.relpath(f, lw)[:-3], "title": title.group(1) if title else "",
+                             "abuse": arr("abuse"), "defenses": arr("defenses"),
+                             "summary": re.sub(r"\{\{<[^>]*>\}\}|\[\^[^\]]+\]", "", first)[:400],
+                             "path": os.path.relpath(f, ROOT)})
+    if idx["leaks"]:
+        idx["sources"]["xsleaks-wiki"] = True
+
+    for f in sorted(glob.glob(os.path.join(SRC, "patt", "**", "*.md"), recursive=True)):
+        idx["patt_files"].append(os.path.relpath(f, ROOT))
+
+    os.makedirs(CORPUS, exist_ok=True)
+    with open(INDEX, "w") as fh:
+        json.dump(idx, fh)
+    stats(idx)
+
+def stats(idx=None):
+    idx = idx or load()
+    for k, v in idx.items():
+        if isinstance(v, list):
+            print(f"{k:16} {len(v)}")
+    print("sources:", ", ".join(idx["sources"]) or "(none — run bin/xss-corpus)")
+
+# ---------------------------------------------------------------- queries
+def q_events(a, j):
+    auto = opt(a, "--auto", flag=True); tag = opt(a, "--tag"); br = opt(a, "--browser"); g = opt(a, "--grep")
+    rows = [e for e in load()["events"]
+            if (not auto or not e["interaction"]) and (not tag or e["tag"] in (tag, "*"))
+            and (not br or br in e["browsers"]) and (not g or re.search(g, e["event"] + e["code"] + e["desc"], re.I))]
+    rows.sort(key=lambda e: (e["interaction"], len(e["code"])))
+    out(rows, j, lambda e: f"{e['event']:<34} <{e['tag']}> {'AUTO' if not e['interaction'] else 'click'} "
+                           f"[{','.join(e['browsers'])}]{' hash:'+e['hash'] if e['hash'] else ''}\n    {e['code']}")
+
+def q_payloads(a, j):
+    cat = opt(a, "--cat"); avoid = opt(a, "--avoid", ""); need = opt(a, "--need"); br = opt(a, "--browser")
+    ctx = opt(a, "--context"); ml = int(opt(a, "--max-len", 0) or 0); g = opt(a, "--grep")
+    rows = []
+    for p in load()["payloads"]:
+        c = p["code"]
+        if cat and p["cat"] != cat: continue
+        if avoid and any(ch in c for ch in avoid): continue
+        if need and need not in c: continue
+        if br and br not in p["browsers"]: continue
+        if ctx and p["context"] != ctx: continue
+        if ml and len(c) > ml: continue
+        if g and not re.search(g, c + p["desc"], re.I): continue
+        rows.append(p)
+    rows.sort(key=lambda p: len(p["code"]))
+    if not rows and not j:
+        cats = sorted({p["cat"] for p in load()["payloads"]})
+        print("no match. categories:", ", ".join(cats), file=sys.stderr)
+    out(rows, j, lambda p: f"[{p['cat']}{'/'+p['context'] if p['context'] else ''}] {p['desc']} "
+                           f"[{','.join(p['browsers'])}]\n    {p['code']}")
+
+def parse_csp(s):
+    pol = {}
+    for part in s.split(";"):
+        toks = part.strip().split()
+        if toks and toks[0].lower() not in pol:   # first occurrence wins (spec)
+            pol[toks[0].lower()] = toks[1:]
+    return pol
+
+def host_matches(src, host):
+    src = re.sub(r"^[a-z][a-z0-9+.-]*://", "", src.lower()).split("/")[0].split(":")[0]
+    if src.startswith("*."):
+        return host.endswith(src[1:]) or host == src[2:]
+    return host == src
+
+def analyse_csp(policy, ro=False):
+    pol = parse_csp(policy)
+    F = []   # (severity, finding, how)
+    def eff(*names):
+        for n in names:
+            if n in pol: return n, pol[n]
+        return None, None
+    sname, ssrc = eff("script-src-elem", "script-src", "default-src")
+    aname, asrc = eff("script-src-attr", "script-src", "default-src")
+    if ro:
+        F.append(("HIGH", "Content-Security-Policy-Report-Only — NOT enforced", "treat as no CSP"))
+    if ssrc is None:
+        F.append(("HIGH", "no script-src/default-src: scripts unrestricted", "any payload works"))
+        ssrc = []
+    low = [x.lower() for x in ssrc]
+    nonce = any(x.startswith("'nonce-") for x in low); hsh = any(re.match(r"'sha(256|384|512)-", x) for x in low)
+    sd = "'strict-dynamic'" in low
+    if "'unsafe-inline'" in low and not (nonce or hsh):
+        F.append(("HIGH", f"{sname}: 'unsafe-inline' without nonce/hash", "inline <script>/handlers run"))
+    if asrc is not None and "'unsafe-inline'" in [x.lower() for x in asrc] and aname == "script-src-attr":
+        F.append(("HIGH", "script-src-attr 'unsafe-inline'", "event handlers run (<img src=x onerror=...>)"))
+    if "'unsafe-eval'" in low:
+        F.append(("MED", "'unsafe-eval'", "eval-based gadgets: AngularJS/Vue2 templates, Knockout, Underscore, "
+                  "jQuery globalEval, setTimeout(string) — `xss-gadgets gadgets --mitigation unsafe-eval`"))
+    if "data:" in low and not sd:
+        F.append(("HIGH", f"{sname} allows data:", "<script src=data:,alert(document.domain)></script>"))
+    if "blob:" in low and not sd:
+        F.append(("LOW", "blob: allowed", "needs prior script exec to mint a blob URL — useful for chains"))
+    for w in ("*", "https:", "http:"):
+        if w in low and not sd:
+            F.append(("HIGH", f"{sname} allows {w}", "load script from your own host"))
+    if "'self'" in low and not sd:
+        F.append(("MED", "'self' allowed", "same-origin JSONP (?callback=), user-uploaded .js/.svg?, "
+                  "files served with JS-compatible content-type, AngularJS/old libs hosted on the app, "
+                  "Next/webpack chunks with DOM-clobberable publicPath"))
+    if sd:
+        F.append(("INFO", "'strict-dynamic': host allowlist & 'self' ignored", FRAMEWORK_LOADER_NOTE))
+    if nonce:
+        F.append(("INFO", "nonce-based", "check nonce is random PER RESPONSE (reload twice); cached pages reuse "
+                  "nonces; dangling '<script' before a nonced script steals its nonce attribute; "
+                  "missing base-uri -> relative nonced scripts load from your <base>"))
+    if "base-uri" not in pol:
+        F.append(("HIGH" if nonce or hsh or sd else "MED", "no base-uri",
+                  "<base href=https://attacker/> hijacks every RELATIVE script src (beats nonces)"))
+    if "object-src" not in pol and "default-src" not in pol:
+        F.append(("LOW", "no object-src", "<object>/<embed> allowed (plugins dead; data: html is opaque-origin)"))
+    if "form-action" not in pol:
+        F.append(("MED", "no form-action (default-src does NOT cover it)",
+                  "inject <form action=//attacker> / <button formaction> -> password-manager autofill theft"))
+    if "frame-ancestors" not in pol:
+        F.append(("LOW", "no frame-ancestors", "clickjacking unless X-Frame-Options set"))
+    if "require-trusted-types-for" in pol:
+        F.append(("INFO", "Trusted Types enforced", "need a policy that passes input through (look for "
+                  "permissive createHTML policies / 'default' policy) or non-TT sinks (location=javascript: "
+                  "blocked too; setAttribute on*: blocked). Chapter 05."))
+    ist = pol.get("style-src") or pol.get("default-src") or []
+    if not ist or "'unsafe-inline'" in [x.lower() for x in ist]:
+        F.append(("INFO", "inline styles allowed", "CSS-injection exfil possible if HTML injection w/o JS (chapter 12)"))
+    img = pol.get("img-src") or pol.get("default-src")
+    if not img or any(x in ("*", "https:", "data:") for x in img):
+        F.append(("INFO", "permissive img-src", "exfil channel for CSS/dangling-markup attacks"))
+    # allowlisted host gadgets
+    gad = []
+    if not sd:
+        idx = load() if os.path.exists(INDEX) else {"csp_hosts": []}
+        hosts = [x for x in low if not x.startswith("'") and x not in ("data:", "blob:", "*", "https:", "http:")]
+        for h in hosts:
+            for oh, why in OPEN_HOSTS.items():
+                probe = oh[2:] if oh.startswith("*.") else oh
+                if host_matches(h, probe) or host_matches(h, "x." + probe if oh.startswith("*.") else probe):
+                    gad.append({"allow": h, "host": oh, "gadget": why, "src": "curated"})
+            for c in idx["csp_hosts"]:
+                if host_matches(h, c["domain"]):
+                    gad.append({"allow": h, "host": c["domain"], "gadget": c["code"], "src": c["src"]})
+        if any("/" in re.sub(r"^[a-z]+://", "", x) for x in hosts):
+            F.append(("INFO", "path-restricted sources", "paths are IGNORED after a redirect: find an open "
+                      "redirect on any allowlisted host -> redirect to a gadget path on another allowlisted host"))
+    return F, gad, pol
+
+def q_csp(a, j):
+    fpath = opt(a, "--file")
+    pols = []
+    if fpath:
+        for line in open(fpath, encoding="utf-8", errors="replace"):
+            m = re.match(r"\s*(content-security-policy(-report-only)?)\s*:\s*(.*)", line, re.I)
+            if m: pols.append((m.group(3).strip(), bool(m.group(2))))
+            m = re.search(r'<meta[^>]+http-equiv=["\']?content-security-policy["\']?[^>]+content=["\']([^"\']+)', line, re.I)
+            if m: pols.append((m.group(1), False))
+    else:
+        if not a: die("usage: xss-gadgets csp '<policy>'  |  --file headers.txt")
+        pols.append((" ".join(a), False))
+    if not pols: die("no CSP found")
+    res = []
+    for p, ro in pols:
+        F, gad, pol = analyse_csp(p, ro)
+        res.append({"policy": p, "report_only": ro, "findings": F, "gadgets": gad})
+    if sum(1 for _, ro in pols if not ro) > 1 and not j:
+        print("NOTE: multiple enforced policies => a script must satisfy ALL of them (intersection).\n")
+    if j:
+        print(json.dumps(res, indent=1)); return
+    for r in res:
+        print("POLICY:", r["policy"][:300])
+        for s, f, h in sorted(r["findings"], key=lambda x: ["HIGH", "MED", "LOW", "INFO"].index(x[0])):
+            print(f"  [{s:4}] {f}\n         -> {h}")
+        if r["gadgets"]:
+            print(f"  allowlisted-host gadgets ({len(r['gadgets'])}):")
+            seen = set()
+            for g in r["gadgets"]:
+                k = (g["host"], g["gadget"])
+                if k in seen: continue
+                seen.add(k); print(f"   - {g['allow']} ~ {g['host']} [{g['src']}]: {g['gadget'][:300]}")
+        print()
+
+def q_pp(a, j):
+    libs = [x.lower() for x in a]
+    rows = [p for p in load()["pp"] if not libs or any(l in p["lib"].lower() for l in libs)]
+    rows.sort(key=lambda p: (p["kind"], p["lib"].lower()))
+    out(rows, j, lambda p: f"[{p['kind']}] {p['lib']}{' ('+p['version']+')' if p.get('version') else ''}"
+                           f"{' => '+p['impact'] if p.get('impact') else ''} [{p['src']}]\n    "
+                           + p["payload"].replace("\n", "\n    "))
+
+def in_range(rng, ver):
+    m = re.search(r"(\d+\.\d+\.\d+)\s*-\s*(\d+\.\d+\.\d+)", rng)
+    if m:
+        return vtuple(m.group(1)) <= vtuple(ver) <= vtuple(m.group(2))
+    m = re.search(r"(\d+\.\d+\.\d+)\s*\+|>=\s*(\d+\.\d+\.\d+)", rng)
+    if m:
+        return vtuple(ver) >= vtuple(m.group(1) or m.group(2))
+    m = re.fullmatch(r"\s*(\d+\.\d+\.\d+)\s*", rng)
+    if m:
+        return vtuple(m.group(1)) == vtuple(ver)
+    return "all" in rng.lower()
+
+def q_angular(a, j):
+    csp = opt(a, "--csp", flag=True)
+    ver = a[0] if a else None
+    rows = [x for x in load()["angular"] if (not ver or in_range(x["range"], ver)) and (not csp or x["csp"])]
+    out(rows, j, lambda x: f"[{x['range']}] {'CSP-ok ' if x['csp'] else ''}{x['type']}"
+                           f"{' hash:'+x['hash'] if x.get('hash') else ''}\n    {x['vector']}")
+
+def q_vue(a, j):
+    ver = a[0] if a else None
+    rows = [x for x in load()["vue"] if not ver or str(x["version"]) == ver]
+    out(rows, j, lambda x: f"[vue {x['version']}] {'CSP-ok ' if x['csp'] else ''}{x['type']}\n    {x['vector']}")
+
+def q_gadgets(a, j):
+    mit = opt(a, "--mitigation")
+    fws = [x.lower() for x in a]
+    rows = [g for g in load()["script_gadgets"] if (not fws or any(f in g["framework"].lower() for f in fws))
+            and (not mit or mit.lower() in g["mitigation"].lower())]
+    out(rows, j, lambda g: f"[{g['framework']} / bypasses {g['mitigation']}]\n    " + g["payload"].replace("\n", "\n    "))
+
+def q_leaks(a, j):
+    show = opt(a, "--show")
+    L = load()["leaks"]
+    if show:
+        for l in L:
+            if l["slug"] == show or l["slug"].endswith("/" + show):
+                print(open(os.path.join(ROOT, l["path"]), encoding="utf-8").read()); return
+        die("no such slug; run `xss-gadgets leaks` for the list")
+    t = " ".join(a).lower()
+    rows = [l for l in L if not t or t in json.dumps(l).lower()]
+    out(rows, j, lambda l: f"{l['slug']:<40} {l['title']}\n    abuses: {', '.join(l['abuse'])}\n"
+                           f"    defeated by: {', '.join(l['defenses'])}\n    {l['summary'][:260]}")
+
+def q_search(a, j):
+    if not a: die("usage: xss-gadgets search 'regex'")
+    rx = re.compile(" ".join(a), re.I)
+    idx = load(); rows = []
+    for k in ("events", "payloads", "angular", "vue", "pp", "csp_hosts", "script_gadgets", "leaks"):
+        for r in idx[k]:
+            if rx.search(json.dumps(r)):
+                rows.append({"set": k, **r})
+    for f in idx["patt_files"]:
+        p = os.path.join(ROOT, f)
+        if not os.path.exists(p): continue
+        for n, line in enumerate(open(p, encoding="utf-8", errors="replace"), 1):
+            if rx.search(line):
+                rows.append({"set": "patt", "file": f, "line": n, "text": line.rstrip()[:300]})
+    def fmt(r):
+        if r["set"] == "patt": return f"[patt] {r['file'].split('src/patt/')[-1]}:{r['line']}: {r['text']}"
+        body = r.get("code") or r.get("vector") or r.get("payload") or r.get("summary") or ""
+        name = r.get("event") or r.get("desc") or r.get("lib") or r.get("framework") or r.get("title") or r.get("domain") or ""
+        return f"[{r['set']}] {name}\n    {str(body)[:400]}"
+    out(rows, j, fmt)
+
+CMDS = {"events": q_events, "payloads": q_payloads, "csp": q_csp, "pp": q_pp, "angular": q_angular,
+        "vue": q_vue, "gadgets": q_gadgets, "leaks": q_leaks, "search": q_search}
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__); return
+    cmd = a.pop(0)
+    j = opt(a, "--json", flag=True)
+    if cmd == "build": return build()
+    if cmd == "stats": return stats()
+    if cmd not in CMDS: die(f"unknown command {cmd}\n{__doc__}")
+    CMDS[cmd](a, j)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass

@@ -36,9 +36,9 @@ hunt_one() {
   # --- STAGE 1: FULL reconnaissance (osint + recon + secrets) --------
   if confirm "Run FULL recon on $target (subdomains, osint, nuclei, library-match, secrets)?"; then
     log "OSINT $target"; bin/osint "$target" 2>&1 | tee "logs/osint_${slug}_$(ts).log" || true
-    log "RECON $target"; bin/recon "$target" 2>&1 | tee "logs/recon_${slug}_$(ts).log"
+    log "FULL-RECON $target"; bin/full-recon "$target" 2>&1 | tee "logs/recon_${slug}_$(ts).log"
     log "SECRETS sweep"; bin/secrets 2>&1 | tee -a "logs/secrets_$(ts).log" || true
-    echo; echo " ^ recon done. Ranked: findings/recon/${target}.ranked.md | techniques: findings/recon/${target}.techniques.txt"
+    echo; echo " ^ recon done. Summary: findings/recon/${target}/summary.md | ranked: findings/recon/${target}/ranked.md"
     pause
   else
     log "skipped recon for $target"; return

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>hackbot · recon</title>
+<style>
+  :root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2129;--line:#30363d;--fg:#e6edf3;--mut:#8b949e;
+    --crit:#f85149;--high:#ff7b45;--med:#d29922;--low:#3fb950;--info:#58a6ff;--pur:#bc8cff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+  a{color:var(--info);text-decoration:none} a:hover{text-decoration:underline}
+  header{padding:12px 20px;border-bottom:1px solid var(--line);display:flex;gap:18px;align-items:center}
+  h1{font-size:16px;margin:0} h1 span{color:var(--info)}
+  nav a{color:var(--mut);margin-right:14px} nav a.on{color:var(--fg);border-bottom:2px solid var(--info);padding-bottom:3px}
+  .layout{display:grid;grid-template-columns:250px 1fr;min-height:calc(100vh - 50px)}
+  aside{border-right:1px solid var(--line);padding:10px;overflow:auto;max-height:calc(100vh - 50px)}
+  aside input{width:100%;margin-bottom:8px}
+  .ap{padding:8px 10px;border-radius:6px;cursor:pointer;margin-bottom:4px;border:1px solid transparent}
+  .ap:hover{background:var(--panel)} .ap.on{background:var(--panel);border-color:var(--line)}
+  .ap .n{font-weight:600;word-break:break-all} .ap .s{color:var(--mut);font-size:11px}
+  main{padding:16px 20px;overflow:auto;max-height:calc(100vh - 50px)}
+  .top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+  .top h2{margin:0;font-size:18px}
+  .st{display:inline-block;padding:1px 9px;border-radius:20px;font-size:11px;font-weight:600;background:rgba(139,148,158,.15);color:var(--mut)}
+  .st.running{background:rgba(88,166,255,.15);color:var(--info)} .st.complete{background:rgba(63,185,80,.15);color:var(--low)}
+  .st.failed,.st.aborted{background:rgba(248,81,73,.15);color:var(--crit)} .st.stopped{background:rgba(210,153,34,.15);color:var(--med)}
+  .st.running::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--info);margin-right:5px;animation:p 1.4s infinite}
+  @keyframes p{50%{opacity:.25}}
+  .phases{display:flex;gap:3px;margin:8px 0 14px}
+  .ph{flex:1;text-align:center;font-size:10px;padding:4px 0;border-radius:4px;background:var(--panel);color:var(--mut);border:1px solid var(--line)}
+  .ph.done{background:rgba(63,185,80,.12);color:var(--low);border-color:rgba(63,185,80,.35)}
+  .ph.cur{background:rgba(88,166,255,.15);color:var(--info);border-color:var(--info)}
+  .ph.skip{opacity:.35}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin-bottom:14px}
+  .tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px;cursor:pointer}
+  .tile:hover{border-color:var(--info)} .tile .n{font-size:21px;font-weight:600} .tile .l{color:var(--mut);font-size:10px;text-transform:uppercase}
+  .tile.zero .n{color:var(--mut)}
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:12px;flex-wrap:wrap}
+  .tab{padding:6px 12px;cursor:pointer;color:var(--mut);border-bottom:2px solid transparent}
+  .tab.on{color:var(--fg);border-color:var(--info)} .tab .c{font-size:10px;color:var(--mut);margin-left:4px}
+  input,select{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit}
+  .bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+  .chip{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 9px;cursor:pointer;font-size:12px;color:var(--fg)}
+  .chip.on{border-color:var(--info);color:var(--info)}
+  table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+  th,td{text-align:left;padding:6px 9px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
+  th{color:var(--mut);font-size:10px;text-transform:uppercase;cursor:pointer;white-space:nowrap;position:sticky;top:0;background:var(--panel2)}
+  .t{display:inline-block;background:rgba(188,140,255,.12);color:var(--pur);border-radius:4px;padding:0 5px;margin:1px;font-size:11px}
+  .c2{color:var(--low)} .c3{color:var(--info)} .c4{color:var(--med)} .c5{color:var(--crit)} .mut{color:var(--mut)}
+  .sev-critical{color:var(--crit)} .sev-high{color:var(--high)} .sev-medium{color:var(--med)} .sev-low{color:var(--low)} .sev-info{color:var(--info)}
+  pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0 0 12px;max-height:70vh}
+  .empty{color:var(--mut);padding:30px;text-align:center}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px} @media(max-width:1000px){.grid2{grid-template-columns:1fr}}
+  h3{font-size:12px;text-transform:uppercase;color:var(--mut);margin:14px 0 6px}
+  .note{color:var(--mut);font-size:11px;margin-bottom:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>hack<span>bot</span></h1>
+  <nav><a href="/">findings</a><a href="/recon.html" class="on">recon</a></nav>
+  <span class="mut" id="upd"></span>
+</header>
+<div class="layout">
+  <aside><input id="apq" placeholder="filter apexes…"/><div id="aplist"></div></aside>
+  <main id="main"><div class="empty">Select a target on the left.<br/><br/>Run recon with <b>hackbot fullrecon &lt;apex&gt;</b> or ask the hackbot to spawn recon-agent.</div></main>
+</div>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const esc=s=>(s==null?"":String(s)).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// only http(s) links; everything else rendered as text. Target data is untrusted.
+const link=(u,txt)=>/^https?:\/\//i.test(u||"")?`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(txt??u)}</a>`:esc(txt??u);
+const ago=t=>{if(!t)return"";const s=(Date.now()-t)/1000;return s<60?Math.round(s)+"s ago":s<3600?Math.round(s/60)+"m ago":s<86400?Math.round(s/3600)+"h ago":Math.round(s/86400)+"d ago"};
+const api=async p=>{const r=await fetch(p,{cache:"no-store"});if(!r.ok)throw new Error(r.status);return r.json()};
+
+const S={apex:decodeURIComponent(location.hash.slice(1))||"",tab:"hosts",data:null,list:[],
+  hq:"",hstat:"all",group:false,sort:["status",1],raw:{name:"urls.txt",q:""},timer:null};
+
+async function loadList(){
+  try{S.list=await api("/api/recon")}catch(e){S.list=[]}
+  const q=$("#apq").value.toLowerCase();
+  $("#aplist").innerHTML=S.list.filter(a=>a.apex.toLowerCase().includes(q)).map(a=>{
+    const st=a.status?a.status.state:(a.format==="legacy"?"legacy":"");
+    return `<div class="ap ${a.apex===S.apex?"on":""}" data-apex="${esc(a.apex)}">
+      <div class="n">${esc(a.apex)}</div>
+      <div class="s">${st?`<span class="st ${esc(st)}">${esc(st==="running"?a.status.current:st)}</span> `:""}${a.live} live · ${a.subs} hosts · ${ago(a.mtime*1000)}</div></div>`}).join("")
+    ||`<div class="empty">no recon yet</div>`;
+  document.querySelectorAll(".ap").forEach(el=>el.onclick=()=>select(el.dataset.apex));
+  if(!S.apex&&S.list.length)select(S.list[0].apex);
+}
+$("#apq").oninput=loadList;
+
+async function select(apex){S.apex=apex;location.hash=encodeURIComponent(apex);S.data=null;await loadApex();loadList()}
+
+async function loadApex(){
+  if(!S.apex)return;
+  try{S.data=await api("/api/recon/"+encodeURIComponent(S.apex))}catch(e){$("#main").innerHTML=`<div class="empty">no data for ${esc(S.apex)}</div>`;return}
+  render();
+  $("#upd").textContent="updated "+new Date().toLocaleTimeString();
+  clearTimeout(S.timer);
+  S.timer=setTimeout(()=>{loadApex();loadList()},S.data.status&&S.data.status.state==="running"?4000:30000);
+}
+
+function header(d){
+  const st=d.status;
+  const want=st?st.phases.split(",").map(Number):[];
+  const ph=d.phases.map((p,i)=>{const n=i+1;let c="ph";
+    if(st){if(st.done.includes(p))c+=" done";else if(st.state==="running"&&st.current===p)c+=" cur";else if(!want.includes(n))c+=" skip"}
+    return `<div class="${c}" title="phase ${n}">${n} ${esc(p)}</div>`}).join("");
+  return `<div class="top"><h2>${esc(d.apex)}</h2>
+    ${st?`<span class="st ${esc(st.state)}">${esc(st.state==="running"?"running · "+st.current:st.state)}</span>
+    <span class="mut">started ${esc(st.started)} · last update ${esc(st.updated)}</span>`:`<span class="st">legacy bin/recon output</span>`}</div>
+    ${st?`<div class="phases">${ph}</div>`:""}
+    <div class="tiles">${d.counts.map(([l,n,f])=>`<div class="tile ${n?"":"zero"}" data-file="${esc(f)}"><div class="n">${n}</div><div class="l">${esc(l)}</div></div>`).join("")}</div>`;
+}
+
+const TABS=[["hosts","Hosts",d=>d.hosts.length],["endpoints","Endpoints",d=>d.endpoints.length],["leads","Leads",d=>d.nuclei.length],["takeover","Takeovers",d=>d.takeover.length],
+  ["status","401/403/5xx",d=>d.odd_status.length],["js","JS",d=>d.js_interesting.length],["params","Params",d=>d.params.length],
+  ["raw","Files",()=>""],["log","Log",d=>d.log.length]];
+
+function render(){
+  const d=S.data; if(!d)return;
+  // keep focus/caret of the search box across live refreshes
+  const f=document.activeElement, fid=f&&f.id, pos=f&&f.selectionStart;
+  $("#main").innerHTML=header(d)+
+    `<div class="tabs">${TABS.map(([k,l,c])=>`<div class="tab ${S.tab===k?"on":""}" data-tab="${k}">${l}<span class="c">${c(d)}</span></div>`).join("")}</div>
+     <div id="tabbody"></div>`;
+  document.querySelectorAll(".tab").forEach(el=>el.onclick=()=>{S.tab=el.dataset.tab;render()});
+  document.querySelectorAll(".tile").forEach(el=>el.onclick=()=>{if(el.dataset.file&&d.format==="full"){S.tab="raw";S.raw.name=el.dataset.file==="nuclei.jsonl"?"summary.md":el.dataset.file;S.raw.q="";render()}});
+  ({hosts:tHosts,endpoints:tEndpoints,leads:tLeads,takeover:tTake,status:tStatus,js:tJs,params:tParams,raw:tRaw,log:tLog})[S.tab](d);
+  if(fid){const el=document.getElementById(fid);if(el){el.focus();try{el.setSelectionRange(pos,pos)}catch(e){}}}
+}
+const body=h=>{$("#tabbody").innerHTML=h};
+
+function tHosts(d){
+  let rows=d.hosts.slice();
+  const q=S.hq.toLowerCase();
+  if(q)rows=rows.filter(h=>[h.url,h.title,h.server,h.ip,h.cdn,(h.tech||[]).join(" "),(h.cname||[]).join(" ")].join(" ").toLowerCase().includes(q));
+  const cls=s=>s>=500?"5xx":s===401||s===403?"401/403":s>=400?"4xx":s>=300?"3xx":"2xx";
+  if(S.hstat!=="all")rows=rows.filter(h=>cls(h.status)===S.hstat);
+  // cluster identical apps (same title + length): show one row per cluster with a count
+  const key=h=>(h.title||"")+"|"+(h.len||"")+"|"+(h.status||"");
+  const sizes={};d.hosts.forEach(h=>sizes[key(h)]=(sizes[key(h)]||0)+1);
+  if(S.group){const seen=new Set();rows=rows.filter(h=>!seen.has(key(h))&&seen.add(key(h)))}
+  const [sk,sd]=S.sort;
+  rows.sort((a,b)=>{const x=sk==="tech"?(a.tech||[]).join():a[sk],y=sk==="tech"?(b.tech||[]).join():b[sk];return (x>y?1:x<y?-1:0)*sd});
+  const stats={};d.hosts.forEach(h=>stats[cls(h.status)]=(stats[cls(h.status)]||0)+1);
+  const col=(k,l)=>`<th data-k="${k}">${l}${sk===k?(sd>0?" ▲":" ▼"):""}</th>`;
+  body(`<div class="bar"><input id="hq" placeholder="search url / title / tech / server / ip…" size="40" value="${esc(S.hq)}"/>
+    ${["all","2xx","3xx","401/403","4xx","5xx"].map(s=>`<span class="chip ${S.hstat===s?"on":""}" data-s="${s}">${s}${s!=="all"?" "+(stats[s]||0):""}</span>`).join("")}
+    <label class="chip ${S.group?"on":""}" id="grp">group identical apps</label><span class="mut">${rows.length} shown</span></div>
+    ${d.tech.length?`<div class="bar">${d.tech.slice(0,30).map(([t,n])=>`<span class="t" data-t="${esc(t)}" style="cursor:pointer">${esc(t)} ${n}</span>`).join("")}</div>`:""}
+    <table><thead><tr>${col("url","url")}${col("status","st")}${col("title","title")}${col("tech","tech")}${col("server","server")}${col("len","len")}${col("ip","ip / cdn")}</tr></thead><tbody>
+    ${rows.slice(0,3000).map(h=>`<tr><td>${link(h.url)}${h.location?`<div class="mut">→ ${esc(h.location)}</div>`:""}${S.group&&sizes[key(h)]>1?`<div class="mut">+${sizes[key(h)]-1} identical</div>`:""}</td>
+      <td class="c${String(h.status||0)[0]}">${esc(h.status)}</td><td>${esc(h.title)}</td>
+      <td>${(h.tech||[]).map(t=>`<span class="t">${esc(t)}</span>`).join("")}</td><td>${esc(h.server)}</td><td>${esc(h.len)}</td>
+      <td>${esc(h.ip)}${h.cdn?` <span class="mut">${esc(h.cdn)}</span>`:""}${(h.cname||[]).length?`<div class="mut">cname ${esc(h.cname.join(", "))}</div>`:""}</td></tr>`).join("")
+      ||`<tr><td colspan="7" class="empty">no hosts${d.status&&d.status.state==="running"?" yet — phase 5 (http) fills this":""}</td></tr>`}
+    </tbody></table>`);
+  $("#hq").oninput=e=>{S.hq=e.target.value;tHosts(d);const el=$("#hq");el.focus();el.setSelectionRange(el.value.length,el.value.length)};
+  document.querySelectorAll(".chip[data-s]").forEach(el=>el.onclick=()=>{S.hstat=el.dataset.s;tHosts(d)});
+  document.querySelectorAll(".t[data-t]").forEach(el=>el.onclick=()=>{S.hq=el.dataset.t;tHosts(d)});
+  $("#grp").onclick=()=>{S.group=!S.group;tHosts(d)};
+  document.querySelectorAll("th[data-k]").forEach(el=>el.onclick=()=>{const k=el.dataset.k;S.sort=[k,S.sort[0]===k?-S.sort[1]:1];tHosts(d)});
+}
+
+// minimal markdown: tables -> <table>, everything else escaped in <pre>
+function md(text){
+  if(!text.trim())return"";
+  const out=[];let tbl=[];
+  const flush=()=>{if(!tbl.length)return;const rows=tbl.filter(r=>!/^\|?\s*:?-{2,}/.test(r)).map(r=>r.replace(/^\||\|$/g,"").split("|").map(c=>c.trim()));
+    out.push(`<table><thead><tr>${rows[0].map(c=>`<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.slice(1).map(r=>`<tr>${r.map(c=>`<td>${/^https?:\/\//.test(c)?link(c):esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);tbl=[]};
+  let pre=[];const fp=()=>{if(pre.join("").trim())out.push(`<pre>${esc(pre.join("\n"))}</pre>`);pre=[]};
+  text.split("\n").forEach(l=>{if(/^\s*\|/.test(l)){fp();tbl.push(l.trim())}else{flush();pre.push(l)}});flush();fp();
+  return out.join("");
+}
+
+function tEndpoints(d){
+  const q=(S.eq||"").toLowerCase();
+  let rows=d.endpoints.filter(e=>!q||[e.url,e.title,e.ctype,e.status].join(" ").toLowerCase().includes(q));
+  if(S.es&&S.es!=="all")rows=rows.filter(e=>String(e.status)[0]===S.es[0]);
+  rows.sort((a,b)=>(a.status-b.status)||String(a.url).localeCompare(b.url));
+  const c={};d.endpoints.forEach(e=>{const k=String(e.status)[0]+"xx";c[k]=(c[k]||0)+1});
+  body(`<div class="note">Crawled + JS-discovered URLs that were actually requested (GET, state-changing paths skipped).</div>
+    <div class="bar"><input id="eq" placeholder="filter…" size="40" value="${esc(S.eq||"")}"/>
+    ${["all","2xx","3xx","4xx","5xx"].map(s=>`<span class="chip ${(S.es||"all")===s?"on":""}" data-es="${s}">${s}${s!=="all"?" "+(c[s]||0):""}</span>`).join("")}<span class="mut">${rows.length} shown</span></div>
+    <table><thead><tr><th>st</th><th>url</th><th>title</th><th>type</th><th>len</th></tr></thead><tbody>
+    ${rows.slice(0,5000).map(e=>`<tr><td class="c${String(e.status)[0]}">${esc(e.status)}</td><td>${link(e.url)}${e.location?`<div class="mut">→ ${esc(e.location)}</div>`:""}</td><td>${esc(e.title)}</td><td class="mut">${esc(e.ctype)}</td><td>${esc(e.len)}</td></tr>`).join("")||`<tr><td colspan="5" class="empty">none yet (phase 7)</td></tr>`}
+    </tbody></table>`);
+  $("#eq").oninput=e=>{S.eq=e.target.value;tEndpoints(d);const el=$("#eq");el.focus();el.setSelectionRange(el.value.length,el.value.length)};
+  document.querySelectorAll("[data-es]").forEach(el=>el.onclick=()=>{S.es=el.dataset.es;tEndpoints(d)});
+}
+function tLeads(d){
+  const sevs=["critical","high","medium","low","info"];
+  const n=d.nuclei.slice().sort((a,b)=>sevs.indexOf(a.sev)-sevs.indexOf(b.sev));
+  body(`<h3>Ranked attack surface (recon-agent / cheap worker)</h3>${md(d.ranked)||`<div class="note">no ranking yet (phase 10)</div>`}
+    <h3>Nuclei signals (${n.length}) — leads, not findings</h3>
+    <table><thead><tr><th>sev</th><th>template</th><th>matched at</th><th>extracted</th></tr></thead><tbody>
+    ${n.map(x=>`<tr><td class="sev-${esc(x.sev)}">${esc(x.sev)}</td><td>${esc(x.id)}<div class="mut">${esc(x.name)}</div></td><td>${link(x.at)}</td><td class="mut">${esc((x.extracted||[]).join(", "))}</td></tr>`).join("")||`<tr><td colspan="4" class="empty">none</td></tr>`}</tbody></table>
+    <h3>Disclosed techniques matching this stack</h3>${d.techniques.trim()?`<pre>${esc(d.techniques)}</pre>`:`<div class="note">none</div>`}`);
+}
+function tTake(d){
+  body(`<div class="note">Provider CNAMEs; "[CNAME TARGET NXDOMAIN]" is the strong signal. Verify claimability — never claim without the human.</div>
+    ${d.takeover_confirmed.length?`<h3>nuclei takeover matches</h3><table><tbody>${d.takeover_confirmed.map(x=>`<tr><td class="sev-high">${esc(x.id)}</td><td>${esc(x.host)}</td></tr>`).join("")}</tbody></table>`:""}
+    <h3>candidates (${d.takeover.length})</h3><pre>${esc(d.takeover.join("\n"))||"none"}</pre>
+    ${d.san_new.length?`<h3>new names from TLS SANs (${d.san_new.length})</h3><pre>${esc(d.san_new.join("\n"))}</pre>`:""}`);
+}
+function tStatus(d){
+  body(`<div class="note">Authz-bypass and error-leak material.</div><table><thead><tr><th>status</th><th>url</th><th>title</th></tr></thead><tbody>
+    ${d.odd_status.map(l=>{const [s,u,...t]=l.split(" ");return `<tr><td class="c${s[0]}">${esc(s)}</td><td>${link(u)}</td><td>${esc(t.join(" "))}</td></tr>`}).join("")||`<tr><td colspan="3" class="empty">none</td></tr>`}</tbody></table>`);
+}
+function tJs(d){
+  body(`<div class="grid2"><div><h3>interesting endpoints from JS (${d.js_interesting.length})</h3><pre>${esc(d.js_interesting.join("\n"))||"none"}</pre></div>
+    <div><h3>secrets sweep</h3><pre>${esc(d.secrets)||"none"}</pre></div></div>
+    <div class="note">All endpoints: Files → js.endpoints.txt</div>`);
+}
+function tParams(d){
+  body(`<div class="grid2"><div><h3>bug-class buckets (URLs with matching params)</h3><table><tbody>
+    ${Object.entries(d.buckets).map(([k,n])=>`<tr><td>${esc(k)}</td><td>${n}</td><td>${n?`<a href="#" data-b="${esc(k)}">view</a>`:""}</td></tr>`).join("")||`<tr><td class="empty">none</td></tr>`}</tbody></table></div>
+    <div><h3>parameters by frequency (${d.params.length})</h3><table><tbody>${d.params.slice(0,300).map(([k,n])=>`<tr><td>${esc(k)}</td><td class="mut">${n}</td></tr>`).join("")}</tbody></table></div></div>`);
+  document.querySelectorAll("[data-b]").forEach(el=>el.onclick=e=>{e.preventDefault();S.tab="raw";S.raw={name:"buckets/"+el.dataset.b+".txt",q:""};render()});
+}
+const RAWS=["urls.txt","urls.crawl.txt","urls.hist.txt","live.txt","resolved.txt","subs.passive.txt","unresolved.txt","ips.txt","cnames.txt","ports.txt","js.urls.txt","js.endpoints.txt","params.txt","tech.txt","summary.md","ranked.md",
+  "buckets/ssrf.txt","buckets/redirect.txt","buckets/idor.txt","buckets/lfi.txt","buckets/sqli.txt","buckets/xss.txt","buckets/ssti.txt","buckets/debug.txt"];
+async function tRaw(d){
+  if(d.format!=="full"){body(`<div class="empty">raw files exist only for full-recon output</div>`);return}
+  body(`<div class="bar"><select id="rn">${RAWS.map(n=>`<option ${n===S.raw.name?"selected":""}>${esc(n)}</option>`).join("")}</select>
+    <input id="rq" placeholder="grep…" value="${esc(S.raw.q)}" size="30"/><span class="mut" id="rc"></span></div><pre id="rb">loading…</pre>`);
+  const go=async()=>{try{const r=await api(`/api/recon/${encodeURIComponent(d.apex)}/file?name=${encodeURIComponent(S.raw.name)}&q=${encodeURIComponent(S.raw.q)}`);
+      $("#rc").textContent=`${r.total} lines${r.total>r.lines.length?" (first "+r.lines.length+")":""}`;$("#rb").textContent=r.lines.join("\n")||"(empty)"}
+    catch(e){$("#rb").textContent="not available"}};
+  $("#rn").onchange=e=>{S.raw.name=e.target.value;go()};
+  let t;$("#rq").oninput=e=>{S.raw.q=e.target.value;clearTimeout(t);t=setTimeout(go,250)};
+  go();
+}
+function tLog(d){body(`<pre id="lg">${esc(d.log.join("\n"))||"no log"}</pre>`);const l=$("#lg");l.scrollTop=l.scrollHeight}
+
+loadList();
+setInterval(loadList,15000);
+</script>
+</body>
+</html>

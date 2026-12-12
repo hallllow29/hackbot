@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# xss-corpus — download / update the XSS + XS-Leaks research corpus that bin/xss-gadgets queries.
+#
+#   bin/xss-corpus            # first install (shallow clones, ~30 MB, GitHub only)
+#   bin/xss-corpus --update   # git pull every source, then rebuild the index
+#   bin/xss-corpus --build    # rebuild the index only (no network)
+#
+# Contacts github.com only — never a target. The corpus lives in
+# .claude/agent-data/xss-agent/corpus/ which is GITIGNORED on purpose: several sources are
+# unlicensed (PortSwigger asks that its cheat-sheet data not be republished) or GPL, so they
+# are fetched locally for personal use and never committed.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CORPUS="$ROOT/.claude/agent-data/xss-agent/corpus"
+SRC="$CORPUS/src"
+mkdir -p "$SRC"
+
+# name | repo | sparse paths separated by ';' (empty = whole repo)
+SOURCES=(
+  "portswigger-xss|PortSwigger/xss-cheatsheet-data|"
+  "xsleaks-wiki|xsleaks/wiki|content"
+  "pp-blackfan|BlackFan/client-side-prototype-pollution|"
+  "cspbypass|renniepak/CSPBypass|data.tsv"
+  "jsonbee|zigoo0/JSONBee|jsonp.txt"
+  "script-gadgets|google/security-research-pocs|script-gadgets/repo;script-gadgets/bypasses.md"
+  "patt|swisskyrepo/PayloadsAllTheThings|XSS Injection;Prototype Pollution;Client Side Path Traversal;DOM Clobbering"
+)
+
+mode="${1:-install}"
+fetch() {
+  local name repo sparse dir
+  IFS='|' read -r name repo sparse <<<"$1"
+  dir="$SRC/$name"
+  if [ -d "$dir/.git" ]; then
+    if [ "$mode" = "--update" ]; then echo "[*] update $name"; git -C "$dir" pull -q --depth 1 || echo "[!] pull failed: $name"; fi
+    return 0
+  fi
+  echo "[*] clone $repo -> $name"
+  if [ -n "$sparse" ]; then
+    local paths; IFS=';' read -r -a paths <<<"$sparse"
+    git clone -q --depth 1 --filter=blob:none --no-checkout "https://github.com/$repo" "$dir"
+    git -C "$dir" sparse-checkout set --no-cone "${paths[@]}"
+    git -C "$dir" checkout -q
+  else
+    git clone -q --depth 1 "https://github.com/$repo" "$dir"
+  fi
+}
+
+if [ "$mode" != "--build" ]; then
+  command -v git >/dev/null || { echo "git required" >&2; exit 1; }
+  for s in "${SOURCES[@]}"; do fetch "$s" || echo "[!] failed: ${s%%|*}"; done
+fi
+python3 "$ROOT/bin/xss-gadgets" build

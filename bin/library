@@ -86,7 +86,8 @@ def ingest(url):
 
 def score(card, terms):
     hay = set(card.get("tech",[])) | set(card.get("signals",[])) | set(card.get("tags",[])) | {card.get("class","")}
-    hayblob = " ".join(hay) + " " + card.get("title","").lower() + " " + card.get("technique","").lower()
+    _s = lambda v: " ".join(map(str, v)) if isinstance(v, list) else str(v or "")
+    hayblob = " ".join(map(str, hay)) + " " + _s(card.get("title","")).lower() + " " + _s(card.get("technique","")).lower()
     s=0
     for t in terms:
         t=t.lower().strip()

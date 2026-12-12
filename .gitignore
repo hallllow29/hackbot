@@ -5,6 +5,7 @@ findings/*
 !findings/dashboard/
 findings/dashboard/*
 !findings/dashboard/index.html
+!findings/dashboard/recon.html
 logs/
 targets/
 scopes/
@@ -21,3 +22,8 @@ poc/**/poc.config.json
 # reported bugs) — never commit. Only the template is tracked.
 knowledge/*.md
 !knowledge/_TEMPLATE.md
+__pycache__/
+.playwright-mcp/
+
+# xss-agent research corpus: fetched by bin/xss-corpus, unlicensed/GPL sources, never commit
+.claude/agent-data/xss-agent/corpus/
