@@ -1,0 +1,1058 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>hackbot</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0e0e10;--bg2:#141416;--bg3:#1a1a1d;--hov:#1e1e22;--line:#252529;--line2:#303036;
+--tx:#e6e6e8;--mut:#9a9aa2;--dim:#62626a;--acc:#8ea2ff;
+--crit:#f2557a;--high:#f0913f;--med:#dcb23c;--low:#6fa8e6;--ok:#55c486;--warn:#e7b549}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.mono,code,pre{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+code{color:var(--mut)}
+button,input,select,textarea{font:inherit;color:var(--tx);background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--line2);background:var(--bg3)}
+button{cursor:pointer;color:var(--mut)}button:hover{color:var(--tx);border-color:var(--line2)}
+button.pri{color:var(--tx);background:var(--bg3);border-color:var(--line2)}
+input[type=search]{width:260px}
+input[type=checkbox]{accent-color:var(--acc);margin:0}
+/* top bar */
+.top{position:sticky;top:0;z-index:10;height:46px;display:flex;align-items:center;gap:28px;padding:0 24px;background:var(--bg);border-bottom:1px solid var(--line)}
+.brand{font-weight:600;letter-spacing:-.2px}
+.top nav{display:flex;gap:4px;height:100%}
+.psel{background:transparent;border-color:var(--line2);max-width:280px;font-weight:500}
+.ok{color:var(--ok)}.pgrp+.pgrp{margin-top:6px}h2 a{color:var(--tx)}
+.top nav a{display:flex;align-items:center;gap:6px;padding:0 10px;color:var(--mut);border-bottom:2px solid transparent;margin-bottom:-1px}
+.top nav a:hover{color:var(--tx);text-decoration:none}.top nav a.on{color:var(--tx);border-color:var(--tx)}
+.top nav .n{font-size:11px;color:var(--ok)}
+.conn{margin-left:auto;color:var(--dim);font-size:12px;display:flex;align-items:center;gap:6px}
+.conn i{width:6px;height:6px;border-radius:50%;background:var(--ok)}.conn.off i{background:var(--crit)}.conn.off{color:var(--crit)}
+/* page */
+main{padding:22px 24px 60px;max-width:1600px}
+.ph{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:4px}
+h1{font-size:18px;font-weight:600;margin:0;letter-spacing:-.2px}
+.meta{color:var(--mut);display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}
+.meta b{color:var(--tx);font-weight:500}
+h2{font-size:13px;font-weight:600;margin:28px 0 10px;display:flex;align-items:center;gap:10px}
+h2 .c{color:var(--dim);font-weight:400}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0 12px}
+.sp{flex:1}
+.dim{color:var(--dim)}.mut{color:var(--mut)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent;padding:5px 11px;border-right:1px solid var(--line)}
+.seg button:last-child{border-right:0}.seg button.on{background:var(--bg3);color:var(--tx)}
+.seg button .k{color:var(--dim);margin-left:5px;font-size:12px}
+.chk{display:inline-flex;gap:6px;align-items:center;color:var(--mut);cursor:pointer;user-select:none}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border:1px solid var(--line2);border-radius:5px;color:var(--mut)}
+.tag button{border:0;padding:0 4px;background:transparent}
+.sub{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:18px 0 0}
+.sub a{padding:8px 12px;color:var(--mut);border-bottom:2px solid transparent;margin-bottom:-1px}
+.sub a:hover{color:var(--tx);text-decoration:none}.sub a.on{color:var(--tx);border-color:var(--tx)}
+.sub a .k{color:var(--dim);margin-left:6px;font-size:12px}
+.empty{color:var(--mut);padding:28px 0}
+.empty code{color:var(--tx)}
+/* tables */
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-weight:500;color:var(--dim);font-size:12px;padding:7px 10px;border-bottom:1px solid var(--line);white-space:nowrap;position:sticky;top:46px;background:var(--bg)}
+td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+tbody tr.r{cursor:pointer}tbody tr.r:hover{background:var(--hov)}tbody tr.sel{background:var(--bg3)}
+td.clip{max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.w1{width:1%;white-space:nowrap}
+/* semantic colors */
+.tier{white-space:nowrap;display:inline-flex;align-items:center;gap:7px}
+.tier:before{content:"";width:7px;height:7px;border-radius:2px;background:var(--dim)}
+.tier.must-see{color:var(--crit)}.tier.must-see:before{background:var(--crit)}
+.tier.high{color:var(--high)}.tier.high:before{background:var(--high)}
+.tier.normal:before{background:var(--mut)}
+.tier.low,.tier.ignore{color:var(--dim)}.tier.low:before,.tier.ignore:before{background:var(--line2)}
+.sev{white-space:nowrap}.sev.critical{color:var(--crit);font-weight:600}.sev.high{color:var(--crit)}.sev.medium{color:var(--high)}.sev.low{color:var(--low)}.sev.unknown,.sev.info{color:var(--dim)}
+.st{font-variant-numeric:tabular-nums}.st.s2{color:var(--ok)}.st.s3{color:var(--mut)}.st.s4{color:var(--high)}.st.s5{color:var(--crit)}.st.s0{color:var(--dim)}
+.new{color:var(--ok);font-size:11px;margin-left:6px}
+.sig{color:var(--mut)}.sig .crit{color:var(--crit)}.sig .high{color:var(--high)}.sig .dim{color:var(--dim)}.sig .why{color:var(--tx)}
+.sig span+span:before{content:" · ";color:var(--dim)}
+/* agents */
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:8px;background:var(--dim);vertical-align:1px}
+.dot.running{background:var(--ok);box-shadow:0 0 0 3px rgba(85,196,134,.15)}.dot.idle{background:var(--low)}.dot.stalled{background:var(--high)}
+.now{color:var(--tx)}.now.idle{color:var(--dim)}
+.err{color:var(--crit)}
+/* log */
+.log{border-top:1px solid var(--line)}
+.lr{display:grid;grid-template-columns:72px 130px 96px minmax(0,1fr) auto;gap:12px;padding:5px 10px;border-bottom:1px solid var(--line);cursor:pointer;align-items:baseline}
+.lr:hover{background:var(--hov)}
+.lr .t{color:var(--dim);font-variant-numeric:tabular-nums}.lr .a{color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lr .k{color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lr .s{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lr .x{color:var(--dim);white-space:nowrap}
+.lr.fail .s{color:var(--crit)}.lr.you .s{color:var(--warn)}.lr.done .s{color:var(--ok)}.lr.spawn .s{color:var(--acc)}
+.lr .s .p{color:var(--dim)}
+/* stack bars */
+.bars td{padding:5px 10px;vertical-align:middle}.bw{width:45%}.bv{height:4px;background:var(--line);border-radius:2px}.bv i{display:block;height:100%;background:var(--mut);border-radius:2px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px 40px}
+/* coverage */
+.cv td,.cv th{text-align:center}.cv td:first-child,.cv th:first-child{text-align:left}
+.cs{font-weight:600}.cs.done{color:var(--ok)}.cs.skipped{color:var(--mut)}.cs.running{color:var(--warn)}.cs.blocked{color:var(--crit)}.cs.none{color:var(--line2)}
+.legend{columns:2;color:var(--mut);margin-top:14px;font-size:12px}.legend b{color:var(--tx);font-weight:500;display:inline-block;width:18px}
+/* intel */
+.intel{display:grid;grid-template-columns:220px minmax(0,1fr);gap:28px;margin-top:16px}
+.ik a{display:flex;justify-content:space-between;padding:5px 10px;border-radius:5px;color:var(--mut)}
+.ik a:hover{background:var(--hov);text-decoration:none;color:var(--tx)}.ik a.on{background:var(--bg3);color:var(--tx)}
+.ik .none{color:var(--dim);font-size:12px;padding:12px 10px 0;line-height:1.7}
+pre{margin:0;white-space:pre-wrap;word-break:break-word;background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:12px 14px;max-height:70vh;overflow:auto;color:#cfcfd4}
+h3{font-size:12px;font-weight:600;color:var(--mut);margin:18px 0 8px}
+/* screenshots */
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-top:6px}
+.sh{cursor:pointer}.sh img{width:100%;aspect-ratio:16/10;object-fit:cover;object-position:top left;border:1px solid var(--line);border-radius:6px;display:block;background:var(--bg2)}
+.sh:hover img{border-color:var(--line2)}.sh .l{display:flex;gap:10px;align-items:baseline;margin-top:6px}.sh .l .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* progress */
+.run{display:flex;align-items:center;gap:12px;margin-top:12px;color:var(--mut)}
+.pg{width:220px;height:3px;background:var(--line);border-radius:2px}.pg i{display:block;height:100%;background:var(--warn);border-radius:2px}
+.doc{max-width:1200px;margin-top:22px}.doc+.doc{margin-top:48px;padding-top:24px;border-top:1px solid var(--line)}
+.doc .lead{font-size:14px;color:var(--mut);margin:10px 0 0;line-height:1.7}.doc .lead b{color:var(--tx)}.doc .lead b.hi{color:var(--high)}
+.doc h2{font-size:14px;margin-top:34px}
+.md h3{font-size:13px;margin:18px 0 6px;color:var(--tx)}.md p{margin:4px 0;color:var(--mut)}.md .li{font-family:var(--mono,monospace);font-size:12px;padding:2px 0 2px 12px;border-left:2px solid var(--line);margin:1px 0;word-break:break-all}
+details.scope summary{cursor:pointer;color:var(--mut);list-style:none}details.scope summary::-webkit-details-marker{display:none}
+details.scope summary:hover{color:var(--tx)}
+.scopel{margin-top:8px;display:flex;flex-wrap:wrap;gap:4px 14px;max-width:1100px}.scopel .out{color:var(--crit)}
+/* overview */
+.top nav .n.w{color:var(--high)}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid var(--line);border-radius:8px;margin:18px 0 6px}
+.stats>div{padding:14px 18px;border-right:1px solid var(--line)}.stats>div:last-child{border-right:0}
+.stats b{display:block;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.2}.stats span{color:var(--mut);font-size:13px}
+.stats b.ok{color:var(--ok)}.stats b.crit{color:var(--crit)}.stats b.high{color:var(--high)}
+.grid2{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(340px,1fr);gap:40px}
+.card{display:block;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:10px;color:var(--tx)}
+.card:hover{border-color:var(--line2);background:var(--bg2);text-decoration:none}
+.card .ch{display:flex;gap:10px;align-items:baseline}.card .task{margin-top:6px}.card .cur{margin-top:6px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot.waiting{background:var(--mut)}.dot.you{background:var(--warn);box-shadow:0 0 0 3px rgba(231,181,73,.15)}.dot.done{background:var(--line2)}.dot.ended{background:var(--line)}
+.todo .ti{padding:9px 12px;border-left:3px solid var(--line2);background:var(--bg2);border-radius:0 6px 6px 0;margin-bottom:6px;cursor:default}
+.todo .ti[data-href],.todo .ti[data-fid],.todo .ti[data-i]{cursor:pointer}.todo .ti:hover{background:var(--bg3)}
+.todo .you{border-color:var(--warn)}.todo .warn{border-color:var(--high)}.todo .find{border-color:var(--crit)}.todo .err{border-color:var(--crit)}
+.todo .lead{border-color:var(--low)}.todo .host{border-color:var(--high)}.todo .dim{border-color:var(--line)}
+.chart{position:relative}.chart svg{display:block}.chart .xl{position:relative;height:18px;color:var(--dim);font-size:11px}.chart .xl span{position:absolute;top:2px}
+.chart .lg{display:flex;gap:16px;color:var(--mut);font-size:12px;margin-top:2px}.chart .lg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.tl .tr{display:grid;grid-template-columns:48px 104px minmax(0,1fr);gap:10px;padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.tl .tr:hover{background:var(--hov)}.tl .t,.steps .t{color:var(--dim);font-variant-numeric:tabular-nums}
+.tl .who{color:var(--c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tr.you .x,.sr.you .x{color:var(--warn)}.tr.done .x,.sr.done .x{color:var(--ok)}.tr.error .x,.sr.error .x{color:var(--crit)}
+.tr.finding .x b,.sr.finding .x{color:var(--tx)}.sr.finding .x:before,.tr.finding .x:before{content:"● ";color:var(--crit)}
+.tr.plan .x,.sr.plan .x{color:var(--tx);font-style:italic}.tr.plan .x:before,.sr.plan .x:before{content:"✎ ";color:var(--mut);font-style:normal}
+.tr.prio .x:before,.sr.prio .x:before{content:"▲ ";color:var(--high)}.tr.spawn .x,.sr.spawn .x{color:var(--acc)}
+/* activity */
+.split{display:grid;grid-template-columns:320px minmax(0,1fr);gap:28px;margin-top:16px}
+.runs{border-right:1px solid var(--line);padding-right:14px;max-height:calc(100vh - 130px);overflow:auto;position:sticky;top:62px}
+.rg{color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.06em;margin:6px 0 6px 10px}
+.ri{display:block;padding:9px 10px;border-radius:6px;color:var(--tx);margin-bottom:2px}.ri:hover{background:var(--hov);text-decoration:none}.ri.on{background:var(--bg3)}
+.ri .rt{margin:3px 0;color:var(--mut);font-size:13px}.ri .dim{font-size:12px}
+.facts{display:flex;gap:6px 16px;flex-wrap:wrap;color:var(--mut);margin:6px 0 14px}
+.box{background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0;white-space:pre-wrap;word-break:break-word}
+.box .bl{color:var(--dim);font-size:12px;margin-bottom:4px;white-space:normal}.box.res{border-color:rgba(85,196,134,.35)}
+.steps{margin-top:6px}.sr{display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:10px;padding:7px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.sr:hover{background:var(--hov)}.sr .d{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}.sr.live{cursor:default;color:var(--mut)}
+.sr .sub2{margin-top:4px;color:var(--mut);font-size:13px}.sr.spawn .sub2 .ok{color:var(--ok)}
+.sr .items{color:var(--mut);font-size:13px;margin-top:3px}.sr .items div:before{content:"· ";color:var(--dim)}
+.sr.reads .x,.sr.read .x,.sr.cmd .x,.sr.meta .x{color:var(--mut)}.sr.test .x{color:var(--tx)}.sr.recon .x{color:var(--tx)}
+.lr{grid-template-columns:72px 130px minmax(0,1fr) auto!important}
+.qbox{border:1px solid var(--line);border-left:3px solid var(--mut);border-radius:0 6px 6px 0;padding:10px 14px;margin:14px 0;background:var(--bg2)}
+.qbox.gA{border-left-color:var(--ok)}.qbox.gB{border-left-color:var(--warn)}.qbox.gC{border-left-color:var(--crit)}.qbox div{margin-top:4px;font-size:13px}
+/* reports */
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0 10px}
+.note{background:var(--bg2);border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:0 6px 6px 0;padding:9px 12px;margin:12px 0;color:var(--mut)}
+.seg button .c{color:var(--dim);margin-left:6px;font-size:12px}
+.rsplit{grid-template-columns:420px minmax(0,1fr)}
+.rsplit .story{max-height:calc(100vh - 230px);overflow:auto;padding-right:8px}
+.ri .snip{color:var(--mut);font-size:12.5px;margin-top:4px;font-family:ui-monospace,monospace;word-break:break-word}
+.ri mark{background:rgba(231,181,73,.25);color:var(--tx);border-radius:2px}
+.ri{cursor:pointer}.mine{color:var(--warn)}
+.more{width:100%;margin:8px 0;padding:8px;background:var(--bg2);color:var(--mut);border:1px solid var(--line);border-radius:6px;cursor:pointer}
+.doc{line-height:1.65}.doc p{margin:0 0 10px}.doc h3{font-size:15px;margin:18px 0 8px}.doc .li{padding-left:16px;position:relative;margin:2px 0}
+.doc .li:before{content:"•";position:absolute;left:3px;color:var(--dim)}
+.doc pre{background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:10px 12px;overflow:auto;font-size:12.5px;white-space:pre-wrap;word-break:break-all;margin:6px 0 12px}
+.doc pre.ind{margin:0;border-radius:0;border-top:0;border-bottom:0}
+.doc code{background:var(--bg3);padding:1px 4px;border-radius:3px;font-size:12.5px;word-break:break-all}
+/* drawer */
+#ov{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;z-index:20}
+#dr{position:fixed;top:0;right:0;bottom:0;width:min(680px,100%);background:var(--bg2);border-left:1px solid var(--line);z-index:21;transform:translateX(100%);transition:transform .15s ease;overflow:auto}
+body.dopen #ov{display:block}body.dopen #dr{transform:none}
+.dh{position:sticky;top:0;background:var(--bg2);display:flex;gap:12px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line);z-index:1}
+.dh .ttl{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.db{padding:16px 20px 40px}
+.db img{width:100%;border:1px solid var(--line);border-radius:6px;display:block;margin-bottom:16px}
+.kv{display:grid;grid-template-columns:130px minmax(0,1fr);gap:5px 14px}.kv>:nth-child(odd){color:var(--dim)}.kv>:nth-child(even){word-break:break-word}
+.tiers{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.tiers button.on{color:var(--tx);border-color:var(--tx)}
+.row{display:flex;gap:8px;margin-top:8px}.row input{flex:1}
+ul.why{margin:6px 0 0;padding:0 0 0 18px;color:var(--mut)}
+textarea{width:100%;margin-top:8px;resize:vertical}
+.hr{border-top:1px solid var(--line);margin:18px 0}
+.ex{margin-bottom:8px}.ex .mono{color:var(--tx)}.ex div{color:var(--mut)}
+</style></head><body>
+<header class="top"><span class="brand">hackbot</span><select id="psel" class="psel"><option value="">All programs</option></select>
+ <nav><a href="#/" data-r="overview">Overview</a><a href="#/activity" data-r="activity">Activity<span class="n" id="n-live"></span></a><a href="#/recon" data-r="recon">Recon</a><a href="#/findings" data-r="findings">Findings<span class="n w" id="n-find"></span></a><a href="#/reports" data-r="reports">Reports</a><a href="#/agents" data-r="agents">Agents</a></nav>
+ <span class="conn" id="conn"><i></i>connected</span></header>
+<main id="view"></main>
+<div id="ov"></div><aside id="dr"></aside>
+<script nonce="__NONCE__">
+"use strict";
+const TOKEN="__C2_TOKEN__";
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const E=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const safeUrl=u=>/^https?:\/\//i.test(u||"")?u:"";
+const ago=t=>{if(!t)return"";const s=Date.now()/1e3-t;return s<10?"just now":s<60?`${s|0}s ago`:s<3600?`${s/60|0}m ago`:s<86400?`${s/3600|0}h ago`:`${s/86400|0}d ago`};
+const dur=s=>s<60?`${s|0}s`:s<3600?`${s/60|0}m`:`${s/3600|0}h ${((s%3600)/60)|0}m`;
+const ts=t=>t?new Date(t*1e3).toLocaleString():"";
+const hm=t=>t?new Date(t*1e3).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}):"";
+const TIERS=["must-see","high","normal","low","ignore"];
+const TL={"must-see":"Must-see",high:"High",normal:"Normal",low:"Low",ignore:"Ignore"};
+const tierOf=h=>h.eff_tier||h.tier||h.auto_tier||"low";
+const tierHtml=t=>`<span class="tier ${E(t)}">${E(TL[t]||t)}</span>`;
+const stc=s=>"st s"+(s?String(s)[0]:"0");
+const shotUrl=h=>h.shot?"/shots/"+h.shot.split("/").map(encodeURIComponent).join("/"):"";
+const S={route:"overview",asel:"",araw:false,osig:"",asig:"",slug:null,ptab:"hosts",progs:[],m:null,act:[],lastAct:0,online:true,
+  pf:localStorage.getItem("hb.program")||"",
+  lv:{agent:"",q:"",mode:"main",paused:false,done:false},
+  ro:null,roT:0,rsel:"",
+  fd:null,fdT:0,fv:{seg:"active",q:"",prog:"",sev:"",view:"kb",dir:"candidates"},
+  pd:null,psig:"",hf:{q:"",tier:"",st:"",tech:"",new:false,live:true,view:"table",limit:300},
+  intel:{apex:"",kind:""},scopeOpen:false,dsel:""};
+const pname=s=>(S.progs.find(p=>p.slug===s)||{}).name||s||"";
+
+async function api(p){const r=await fetch(p,{cache:"no-store"});if(!r.ok)throw new Error(r.status);return r.json()}
+async function apiAny(p){const r=await fetch(p,{cache:"no-store"});if(!r.ok)throw new Error(r.status);const t=await r.text();try{return JSON.parse(t)}catch(e){return t}}
+async function post(op,o){const r=await fetch("/api/"+op,{method:"POST",headers:{"Content-Type":"application/json","X-C2-Token":TOKEN},body:JSON.stringify(Object.assign({program:S.slug},o))});return r.json()}
+
+/* ---------- routing + program switcher ---------- */
+function route(){
+  const h=location.hash;let m;
+  if((m=h.match(/^#\/recon\/([^/]+)(?:\/(\w+))?/))){S.route="program";S.slug=decodeURIComponent(m[1]);S.ptab=m[2]||"report";if(S.pf&&S.pf!==S.slug)setPf(S.slug,true)}
+  else if(h.startsWith("#/recon"))S.route="recon";
+  else if((m=h.match(/^#\/agents(?:\/([^/]+))?/))){S.route="agents";if(m[1])S.rsel=decodeURIComponent(m[1])}
+  else if(h.startsWith("#/findings"))S.route="findings";
+  else if(h.startsWith("#/reports"))S.route="reports";
+  else if((m=h.match(/^#\/(?:activity|live)(?:\/([^/]+))?/))){S.route="activity";if(m[1])S.asel=decodeURIComponent(m[1])}
+  else S.route="overview";
+  $$(".top nav a").forEach(a=>a.classList.toggle("on",a.dataset.r===(S.route==="program"?"recon":S.route)));
+}
+function setPf(v,quiet){S.pf=v;localStorage.setItem("hb.program",v);$("#psel").value=v;S.lv.agent="";S.osig=S.asig="";
+  if(quiet)return;
+  if(S.route==="program"||S.route==="recon"){location.hash=v?"#/recon/"+encodeURIComponent(v)+"/report":"#/recon";return}
+  $("#view").innerHTML="";update()}
+function progSelect(){const sel=$("#psel"),cur=sel.value||S.pf;
+  const opts=`<option value="">All programs</option>`+S.progs.map(p=>`<option value="${E(p.slug)}">${E(p.name)}${p.agents_running?` — ${p.agents_running} working`:""}</option>`).join("");
+  if(sel.dataset.sig!==opts){sel.innerHTML=opts;sel.dataset.sig=opts}
+  if(S.pf&&!S.progs.some(p=>p.slug===S.pf)&&S.progs.length)S.pf="";
+  sel.value=S.pf;}
+$("#psel").onchange=e=>setPf(e.target.value);
+window.addEventListener("hashchange",()=>{route();closeDrawer();$("#view").innerHTML="";S.psig="";update()});
+
+/* ---------- drawer ---------- */
+function openDrawer(title,body){$("#dr").innerHTML=`<div class="dh"><div class="ttl">${title}</div><button id="dx">Close</button></div><div class="db">${body}</div>`;
+  document.body.classList.add("dopen");$("#dx").onclick=closeDrawer}
+function closeDrawer(){document.body.classList.remove("dopen");S.dsel="";$$("tr.sel").forEach(r=>r.classList.remove("sel"))}
+$("#ov").onclick=closeDrawer;
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDrawer()});
+
+/* ---------- polling ---------- */
+async function tick(){
+  let ok=true;
+  try{S.progs=await api("/api/programs")}catch(e){ok=false}
+  try{const m=await api("/api/mission?since="+S.lastAct);S.m=m;
+    if(m.activity.length){S.act=m.activity.concat(S.act).slice(0,3000);S.lastAct=m.activity[0].id}}catch(e){ok=false}
+  S.online=ok;progSelect();
+  const run=(S.m?.agents||[]).filter(a=>a.status==="running"&&a.agent_type!=="harness"&&(!S.pf||a.program===S.pf)).length;
+  $("#n-live").textContent=run?String(run):"";
+  if(S.fd){const c=S.fd.kb.filter(k=>k.status==="candidate"&&(!S.pf||k.c2_program===S.pf)).length;$("#n-find").textContent=c?String(c):""}
+  const c=$("#conn");c.className="conn"+(ok?"":" off");c.innerHTML=`<i></i>${ok?"connected":"offline — retrying"}`;
+  update();
+}
+function update(){
+  if(S.route==="overview")return vOverview();
+  if(S.route==="activity")return vActivity();
+  if(S.route==="reports"){if(!$("#rep"))vReports();return}
+  if(S.route==="agents")return vAgents();
+  if(S.route==="findings")return vFindings();
+  if(S.route==="recon")return S.pf?location.replace("#/recon/"+encodeURIComponent(S.pf)+"/report"):vRecon();
+  return vProgram();
+}
+
+const ALABEL={running:"Working",stalled:"No activity for 15+ min",idle:"Waiting for your reply",done:"Finished",ended:"Session ended"};
+/* ================= shared: agents + plain-language actions ================= */
+const ANAME=a=>{const t=a&&a.agent_type;return !t||t==="main session"?"harness":t};
+const ACOL={harness:"var(--mut)","recon-agent":"var(--low)","xss-agent":"var(--high)"};
+const acol=n=>ACOL[n]||"var(--acc)";
+function agentState(a,all){
+  const kids=(all||[]).filter(x=>x.session_id===a.session_id&&x.agent_id!==a.agent_id&&x.status==="running");
+  if(ANAME(a)==="harness"&&kids.length&&!["done","ended"].includes(a.status))return{k:"waiting",label:"Waiting for "+[...new Set(kids.map(ANAME))].join(", ")};
+  if(a.status==="running")return{k:"running",label:"Working"};
+  if(a.status==="stalled")return{k:"stalled",label:"No activity for 15+ min"};
+  if(a.status==="idle")return{k:"you",label:"Waiting for your reply"};
+  if(a.status==="done")return{k:"done",label:"Finished"};
+  return{k:"ended",label:"Session ended"};
+}
+const ACTIVE=["running","waiting","stalled","you"];
+function argv(s){const o=[];let c="",q=null,has=false;for(const ch of String(s||"")){if(q){if(ch===q)q=null;else c+=ch}else if(ch==="'"||ch==='"'){q=ch;has=true}else if(/\s/.test(ch)){if(c||has){o.push(c);c="";has=false}}else c+=ch}if(c||has)o.push(c);return o}
+const rel=p=>String(p||"").replace(/^.*?\/((findings|bin|knowledge|scopes|\.claude|labs|exploits|poc|prompts)\/)/,"$1");
+const short=(s,n=90)=>{s=String(s||"");return s.length>n?s.slice(0,n-1)+"…":s};
+const flag=(a,f)=>{const i=a.indexOf(f);return i>=0?(a[i+1]||""):""};
+const BOOL=["--force","--deep","--ports","--yes","--walk","--json","--no-guess","--keep-vendor"];
+const pos=a=>a.filter((x,i)=>!x.startsWith("-")&&!(i>0&&a[i-1].startsWith("--")&&!BOOL.includes(a[i-1])));
+const M=s=>`<span class="mono">${E(s)}</span>`;
+const BIN={
+  "full-recon":a=>["Ran the full recon pipeline on "+M(pos(a)[0]||""),"recon"],
+  "recon-intel":a=>["Pulled Shodan / Censys / urlscan intel for "+M(pos(a)[0]||""),"recon"],
+  "recon-deep":a=>["Deep recon (hidden JS, removed endpoints, DNS) on "+M(pos(a)[0]||""),"recon"],
+  "recon-screens":a=>["Took screenshots of "+M(pos(a)[0]||""),"recon"],"recon-shots":a=>["Took screenshots of "+M(pos(a)[0]||""),"recon"],
+  "recon-wellknown":a=>["Checked for exposed files on "+M(pos(a)[0]||""),"recon"],
+  "js-sourcemaps":a=>["Recovered JavaScript source maps for "+M(pos(a)[0]||""),"recon"],
+  "recon-diff":()=>["Compared recon with the previous run","cmd"],"recon-profile":()=>["Built the app profiles","cmd"],
+  "recon-keys":()=>["Checked which data sources are active","cmd"],"recon":a=>["Quick recon of "+M(pos(a)[0]||""),"recon"],
+  "osint":a=>["OSINT on "+M(pos(a)[0]||""),"cmd"],"secrets":()=>["Scanned for leaked secrets","cmd"],"monitor":()=>["Checked for changes","cmd"],
+  "xss-probe":a=>["Tested where input reflects on "+M(short(pos(a)[0]||"",90)),"test"],
+  "dom-xss-scan":a=>["Scanned DOM sinks on "+M(short(pos(a)[0]||"",90)),"test"],
+  "xss-craft":a=>["Generated XSS payloads"+(flag(a,"--context")?" for the "+M(flag(a,"--context"))+" context":""),"cmd"],
+  "xss-gadgets":()=>["Looked up XSS gadgets","cmd"],
+  "scope-check":a=>["Checked scope: "+M(short(pos(a).join(" "),80)),"cmd"],
+  "library":a=>["Looked up known techniques"+(pos(a).length>1?" for "+E(short(pos(a).slice(1).join(" "),60)):""),"cmd"],
+  "caido":()=>["Sent a request through Caido","test"],
+  "hyp":a=>[a[0]==="add"?"Planned a test on "+M(pos(a.slice(1))[0]||"")+": "+E(short(flag(a,"--surface"),80))
+      :a[0]==="set"?"Test "+M(a[1]||"")+" → <b>"+E(a[2]||"")+"</b>"+(flag(a,"--note")?" — "+E(short(flag(a,"--note"),110)):"")
+      :a[0]==="tried"?"Checked what was already tried on "+M(a[1]||""):"Read the test plan",a[0]==="set"&&a[2]==="confirmed"?"finding":a[0]==="set"&&a[2]==="rejected"?"cmd":"cmd"],
+  "accounts":a=>[a[0]==="browser"?"Switched the browser to account <b>"+E(a[1]||"")+"</b>":"Checked the test accounts","cmd"],
+  "recon-check":a=>["Checked recon quality of "+M(pos(a)[0]||""),"cmd"],
+  "recon-auth":a=>["Mapped the logged-in surface of "+M(pos(a)[0]||""),"recon"],
+  "recon-xss-targets":a=>["Ranked XSS targets for "+M(pos(a)[0]||""),"recon"],
+  "recon-rce-targets":a=>["Ranked RCE targets for "+M(pos(a)[0]||""),"recon"],
+  "ssti-probe":a=>["Tested template injection on "+M(short(pos(a)[0]||flag(a,"--post")||flag(a,"-f"),90)),"test"],
+  "cmdi-probe":a=>["Tested command injection on "+M(short(pos(a)[0]||flag(a,"--post")||flag(a,"-f"),90))+(a.includes("--oob")?" (with callbacks)":""),"test"],
+  "oob":a=>[a[0]==="url"?"Made a callback address for "+M(a[1]||""):a[0]==="hits"?"Checked for callbacks"+(a[1]?" on "+M(a[1]):""):"Callback listener: "+E(a[0]||""),a[0]==="hits"?"test":"cmd"],
+  "eval":a=>["Evaluation: "+E(a.slice(0,2).join(" ")),"cmd"],
+  "brief":a=>["Read the situation report"+(pos(a)[0]&&!pos(a)[0].startsWith("-")?" for "+M(pos(a)[0]):""),"cmd"],
+  "review":a=>[a[0]==="--all"?"Desk-reviewed all candidates":"Desk-reviewed "+M(pos(a)[0]||""),"finding"],
+  "program":a=>[a[0]==="use"?"Switched the active program to <b>"+E(a[1]||"")+"</b>":"Checked the programs",a[0]==="use"?"priority":"cmd"],
+  "reports":a=>[a[0]==="search"?"Searched past reports: “"+E(short(pos(a.slice(1)).join(" "),60))+"”":a[0]==="show"?"Read report "+M(a[1]||""):"Report library: "+E(a[0]||""),"read"],"poc":a=>["Built a PoC for "+M(pos(a)[0]||""),"finding"],
+  "kb":a=>{const s=a[0];if(s==="add")return["Recorded a finding: “"+E(flag(a,"--title")||"untitled")+"”","finding"];
+    if(s==="set"){const kv=a.slice(2).join(" ");return["Updated "+M(a[1]||"")+": "+E(short(kv,90)),/status=/.test(kv)?"finding":"cmd"]}
+    return["Checked the knowledge base","cmd"]},
+  "c2":a=>{const s=a[0];
+    if(s==="priority")return["Marked "+M(a[1]||"")+" as <b>"+E(a[2]||"")+"</b>"+(flag(a,"--reason")?" — "+E(short(flag(a,"--reason"),120)):""),"priority"];
+    if(s==="step")return["Methodology step <b>"+E(a[2]||"")+"</b> "+E(a[3]||"")+(flag(a,"--note")?" — "+E(short(flag(a,"--note"),110)):""),"cmd"];
+    if(s==="push")return["Sent the recon results to the dashboard","cmd"];
+    if(s==="event"){const m=pos(a.slice(1))[1]||pos(a.slice(1))[0]||"";return[E(short(m,200)),/^harness:|session end/i.test(m)?"plan":"cmd"]}
+    if(s==="must-see"||s==="programs")return["Checked the ranked hosts","cmd"];return["Dashboard: "+E(s||""),"cmd"]}
+};
+function describe(r){
+  const ev=r.event,s=r.summary||"",tool=r.tool||"";
+  if(ev==="UserPromptSubmit")return{k:"you",t:"<b>You:</b> "+E(short(s,240))};
+  if(ev==="spawn")return{k:"spawn",t:"Started <b>"+E(tool||"agent")+"</b> — "+E(s)};
+  if(ev==="SubagentStop")return{k:"done",t:"<b>Finished.</b> "+E(short(s,280))};
+  if(ev==="Stop")return{k:"reply",t:"Replied: "+E(short(s,240))};
+  if(ev==="Notification")return{k:"notify",t:"<b>Asked for your input:</b> "+E(short(s,200))};
+  if(ev==="SessionStart")return{k:"meta",t:"Session started"};
+  if(ev==="SessionEnd")return{k:"meta",t:"Session ended"};
+  if(ev==="SubagentStart")return{k:"meta",t:"Agent started"};
+  let t="",k="cmd";
+  if(tool==="Bash"){const a=argv(s),first=a[0]||"",name=first.replace(/^.*\bbin\//,"");
+    const f=/(^|\/)bin\//.test(first)&&BIN[name];
+    if(f)[t,k]=f(a.slice(1));else t="Ran "+M(short(s,150));}
+  else if(tool==="Read"){t="Read "+M(rel(s));k="read"}
+  else if(tool==="Write"){t="Wrote "+M(rel(s));k="write"}
+  else if(tool==="Edit"||tool==="NotebookEdit"){t="Edited "+M(rel(s));k="write"}
+  else if(tool==="Grep"){const p=s.split(/\s{2,}/);t="Searched for "+M(short(p[0],60))+(p[1]?" in "+M(rel(p.slice(1).join(" "))):"");k="read"}
+  else if(tool==="Glob"){t="Listed files "+M(short(s,80));k="read"}
+  else if(tool==="WebSearch"){t="Searched the web: "+E(short(s,120));k="read"}
+  else if(tool==="WebFetch"){t="Fetched "+M(short(s,110));k="read"}
+  else if(tool==="TodoWrite"){t="Updated its plan";k="meta"}
+  else if(tool==="Agent"||tool==="Task"){t="Started "+E(s.replace(/^spawn /,""));k="spawn"}
+  else if(tool.startsWith("mcp__playwright__browser_")){const x=tool.slice(25);k="test";
+    t=x==="navigate"?"Opened in the browser: "+M(short(s,120)):x==="handle_dialog"?"A browser dialog opened (alert fired)":x==="take_screenshot"?"Took a browser screenshot":
+      x==="evaluate"?"Ran JavaScript in the page":x==="click"?"Clicked in the page":(x==="type"||x==="fill_form")?"Typed into the page":x==="snapshot"?"Read the page":
+      x==="console_messages"?"Read the browser console":"Browser: "+E(x.replace(/_/g," "))}
+  else if(tool.startsWith("mcp__")){t=E(tool.split("__").slice(1).join(" · "))+" "+M(short(s,80))}
+  else t=E(tool||ev)+" "+M(short(s,110));
+  return{k,t};
+}
+/* one agent's rows (chronological) -> readable steps: failures folded into their call, reads grouped */
+function runSteps(rows){
+  const steps=[],pend={};
+  for(const r of rows){
+    if(["SubagentStart","SessionStart","SubagentStop"].includes(r.event))continue;
+    if(r.event==="PreToolUse"&&(r.tool==="Agent"||r.tool==="Task"))continue;          // the "spawn" row says it better
+    if(r.event==="PostToolUse"||r.event==="PostToolUseFailure"){const p=pend[r.tool+"|"+r.summary];
+      if(p){if(r.duration_ms)p.dur=r.duration_ms;if(r.event==="PostToolUseFailure"){p.fail=r.id;p.k="error"}delete pend[r.tool+"|"+r.summary]}
+      continue}
+    const d=describe(r),st={id:r.id,ts:r.ts,k:d.k,t:d.t,target:r.target};
+    if(r.event==="PreToolUse")pend[r.tool+"|"+r.summary]=st;
+    const last=steps[steps.length-1];
+    if(st.k==="read"&&last&&(last.k==="read"||last.k==="reads")){                     // group look-ups
+      if(last.k==="read"){last.k="reads";last.items=[last.t];}
+      last.items.push(st.t);last.t=`Looked at ${last.items.length} files / searches`;last.end=st.ts;continue}
+    steps.push(st);
+  }
+  return steps;
+}
+const KCLS={plan:"plan",you:"you",spawn:"spawn",done:"done",finding:"finding",priority:"prio",error:"error",notify:"you",recon:"recon",test:"test"};
+const fmtDur=ms=>!ms||ms<5000?"":ms<1000?ms+" ms":ms<60000?(ms/1000).toFixed(ms<10000?1:0)+" s":dur(ms/1000);
+
+/* ================= OVERVIEW ================= */
+async function loadKB(){if(!S.fd||Date.now()-S.fdT>15000){try{S.fd=await api("/api/findings");S.fdT=Date.now()}catch(e){}}}
+function vOverview(){
+  const m=S.m;if(!m){$("#view").innerHTML='<div class="empty">Connecting…</div>';return}
+  if(!S.fd||Date.now()-S.fdT>15000)loadKB().then(()=>{S.osig="";vOverview()});
+  const now=Date.now()/1e3,P=S.pf?S.progs.filter(p=>p.slug===S.pf):S.progs;
+  const A=m.agents.filter(a=>!S.pf||a.program===S.pf).map(a=>Object.assign({},a,{st:agentState(a,m.agents)}));
+  const work=A.filter(a=>ACTIVE.includes(a.st.k)).sort((a,b)=>(a.st.k==="waiting")-(b.st.k==="waiting")||a.started-b.started);
+  const kb=S.fd?S.fd.kb.filter(k=>!S.pf||k.c2_program===S.pf):[];
+  const cand=kb.filter(k=>k.status==="candidate").sort((a,b)=>(SEV_ORD[a.severity]??9)-(SEV_ORD[b.severity]??9));
+  const leads=kb.filter(k=>(k.status||"lead")==="lead");
+  const acts=S.act.filter(r=>!S.pf||r.program===S.pf);
+  const sig=JSON.stringify([S.pf,work.map(a=>[a.agent_id,a.st.k,a.current,a.tools,a.errors]),kb.map(k=>k.id+k.status),acts[0]?.id,P.map(p=>[p.live,p.must,p.hosts,p.last]),Math.floor(now/30)]);
+  if(sig===S.osig&&$("#ovw"))return;S.osig=sig;
+  /* needs-you */
+  const todo=[];
+  const lastBySess={};acts.forEach(r=>{if(!lastBySess[r.session_id]||r.id>lastBySess[r.session_id].id)lastBySess[r.session_id]=r});
+  Object.values(lastBySess).forEach(r=>{if(r.event==="Notification"&&now-r.ts<1800)todo.push({c:"you",t:`<b>${E(ANAME(r))}</b> is waiting for you in the terminal: ${E(short(r.summary,140))}`})});
+  A.filter(a=>a.st.k==="you").forEach(a=>todo.push({c:"you",t:`<b>harness</b> finished its turn and is waiting for your next instruction`,href:"#/activity/"+encodeURIComponent(a.agent_id)}));
+  A.filter(a=>a.st.k==="stalled").forEach(a=>todo.push({c:"warn",t:`<b>${E(ANAME(a))}</b> has done nothing for ${dur(now-a.last)} — check its terminal`,href:"#/activity/"+encodeURIComponent(a.agent_id)}));
+  cand.forEach(k=>todo.push({c:"find",t:`Reproduce <span class="sev ${E((k.severity||"").toLowerCase())}">${E(k.severity||"unscored")}</span> ${E(k.title)} <span class="mono dim">${E(k.target)}</span>`,fid:k.id}));
+  const noSpec=leads.filter(k=>!/xss/i.test(k.class||""));
+  if(noSpec.length)todo.push({c:"lead",t:`<b>${noSpec.length}</b> lead${noSpec.length>1?"s":""} with no specialist yet (${E([...new Set(noSpec.map(k=>k.class||"?"))].slice(0,4).join(", "))}) — test by hand or park`,href:"#/findings"});
+  P.filter(p=>p.must).forEach(p=>todo.push({c:"host",t:`<b>${p.must}</b> must-see host${p.must>1?"s":""} in ${E(p.name)}`,href:`#/recon/${encodeURIComponent(p.slug)}/hosts`,pf:p.slug}));
+  P.filter(p=>p.has_scope&&!p.apexes.length).forEach(p=>todo.push({c:"dim",t:`${E(p.name)} has no recon yet — tell the harness “run full recon on &lt;apex&gt;”`}));
+  const recentErr=acts.filter(r=>r.event==="PostToolUseFailure"&&now-r.ts<3600).slice(0,3);
+  recentErr.forEach(r=>todo.push({c:"err",t:`<b>${E(ANAME(r))}</b> — ${describe(Object.assign({},r,{event:"PreToolUse"})).t} failed`,aid:r.id}));
+  /* numbers */
+  const sum=(f)=>P.reduce((n,p)=>n+(p[f]||0),0);
+  const stats=[[work.filter(a=>a.st.k!=="waiting").length,"agents working",work.length?"ok":""],[sum("live"),`live hosts <span class="dim">of ${sum("hosts")}</span>`,""],
+    [sum("must"),"must-see hosts",sum("must")?"crit":""],[cand.length,"candidates to reproduce",cand.length?"high":""],[leads.length,"open leads",""]];
+  /* timeline: key moments only */
+  const KEY=["you","spawn","done","finding","priority","recon","notify","error","plan"];
+  const tl=[];for(const r of acts.slice().sort((x,y)=>y.ts-x.ts)){if(r.event==="PostToolUse"||r.event==="SubagentStart")continue;
+    let d=r.event==="PostToolUseFailure"?{k:"error",t:"<b>Failed:</b> "+describe(Object.assign({},r,{event:"PreToolUse"})).t}:describe(r);
+    if(r.event==="PreToolUse"&&(r.tool==="Agent"||r.tool==="Task"))continue;
+    if(KEY.includes(d.k))tl.push({r,d});if(tl.length>=18)break}
+  $("#view").innerHTML=`<div id="ovw"><div class="ph"><h1>${S.pf?E(pname(S.pf)):"All programs"}</h1><span class="meta">${acts[0]?"last activity "+ago(acts[0].ts):"no agent activity yet"}</span></div>
+   <div class="stats">${stats.map(([n,l,c])=>`<div><b class="${c}">${n}</b><span>${l}</span></div>`).join("")}</div>
+   <div class="grid2"><div>
+     <h2>Working now <span class="c">${work.length?"":"nothing running"}</span></h2>
+     ${work.length?work.map(a=>{const n=ANAME(a),cur=a.current?describe({event:"PreToolUse",tool:a.current.split(":")[0],summary:a.current.slice(a.current.indexOf(":")+1).trim()}).t:"";
+       return `<a class="card" href="#/activity/${encodeURIComponent(a.agent_id)}"><div class="ch"><span class="dot ${E(a.st.k)}"></span><b>${E(n)}</b><span class="mut">${E(a.st.label)}</span><span class="sp"></span>
+         <span class="dim">${!S.pf&&a.program?E(pname(a.program))+" · ":""}${dur(now-a.started)} · ${a.tools} actions${a.errors?` · <span class="err">${a.errors} failed</span>`:""}</span></div>
+         <div class="task">${E(short(a.task||"",200))||'<span class="dim">no task text</span>'}</div>
+         ${cur&&a.st.k!=="waiting"?`<div class="cur"><span class="dim">now:</span> ${cur}</div>`:""}</a>`}).join("")
+      :`<div class="empty" style="padding:10px 0">No agent is running${S.pf?" on this program":""}. Start one with <code>hackbot</code> in a terminal.</div>`}
+     <h2>Agent activity <span class="c">actions per 15 minutes, last 6 hours</span></h2>${chart(acts,now)}
+     <h2>Key moments <span class="c"><a href="#/activity">full activity →</a></span></h2>
+     ${tl.length?`<div class="tl">${tl.map(({r,d})=>`<div class="tr ${KCLS[d.k]||""}" data-i="${r.id}"><span class="t">${hm(r.ts).slice(0,5)}</span><span class="who" style="--c:${acol(ANAME(r))}">${E(ANAME(r))}</span><span class="x">${d.t}</span></div>`).join("")}</div>`
+      :'<div class="dim">Nothing yet.</div>'}
+   </div><div>
+     <h2>Needs your attention <span class="c">${todo.length||""}</span></h2>
+     ${todo.length?`<div class="todo">${todo.map(x=>`<div class="ti ${x.c}" ${x.href?`data-href="${E(x.href)}"`:""} ${x.fid?`data-fid="${E(x.fid)}"`:""} ${x.aid?`data-i="${x.aid}"`:""} ${x.pf?`data-pf="${E(x.pf)}"`:""}>${x.t}</div>`).join("")}</div>`
+      :'<div class="dim">Nothing — all clear.</div>'}
+     ${S.pf?"":`<h2>Programs</h2><table><thead><tr><th>Program</th><th class="num">Live</th><th class="num">Must-see</th><th class="num">Open findings</th><th class="num">Working</th></tr></thead><tbody>
+       ${S.progs.map(p=>`<tr class="r" data-pf="${E(p.slug)}"><td>${E(p.name)}</td><td class="num">${p.live||'<span class="dim">0</span>'}</td><td class="num">${p.must?`<span class="tier must-see">${p.must}</span>`:'<span class="dim">0</span>'}</td>
+        <td class="num">${p.findings_open||'<span class="dim">0</span>'}</td><td class="num">${p.agents_running?`<span class="ok">${p.agents_running}</span>`:'<span class="dim">0</span>'}</td></tr>`).join("")}</tbody></table>`}
+   </div></div></div>`;
+  $("#ovw").onclick=async e=>{const f=e.target.closest("[data-fid]");if(f){await loadKB();return openFinding(f.dataset.fid)}
+    const pf=e.target.closest("[data-pf]");if(pf&&pf.tagName==="TR"){return setPf(pf.dataset.pf)}
+    const h=e.target.closest("[data-href]");if(h){if(h.dataset.pf)setPf(h.dataset.pf,true);location.hash=h.dataset.href;return}
+    const i=e.target.closest("[data-i]");if(i)openActivity(+i.dataset.i)};
+}
+function chart(acts,now){
+  const N=24,W=15*60,start=now-N*W,names=["harness","recon-agent","xss-agent"],B=[...Array(N)].map(()=>({}));
+  acts.forEach(r=>{if(r.event!=="PreToolUse"||r.ts<start)return;const i=Math.min(N-1,Math.floor((r.ts-start)/W)),n=ANAME(r);B[i][n]=(B[i][n]||0)+1;if(!names.includes(n))names.push(n)});
+  const tot=B.map(b=>Object.values(b).reduce((x,y)=>x+y,0)),mx=Math.max(4,...tot),H=90,bw=100/N;
+  if(!tot.some(Boolean))return '<div class="dim">No actions in the last 6 hours.</div>';
+  const bars=B.map((b,i)=>{let y=H;return names.map(n=>{const v=b[n]||0;if(!v)return"";const h=v/mx*(H-4);y-=h;
+    return `<rect x="${(i*bw+bw*.15).toFixed(2)}%" y="${y.toFixed(1)}" width="${(bw*.7).toFixed(2)}%" height="${h.toFixed(1)}" fill="${acol(n)}"><title>${hm(start+i*W).slice(0,5)} — ${n}: ${v}</title></rect>`}).join("")}).join("");
+  const lbl=[0,8,16,23].map(i=>`<span style="left:${(i*bw).toFixed(1)}%">${hm(start+i*W).slice(0,5)}</span>`).join("");
+  return `<div class="chart"><svg width="100%" height="${H}" preserveAspectRatio="none">${bars}<line x1="0" x2="100%" y1="${H-.5}" y2="${H-.5}" stroke="var(--line)"/></svg>
+   <div class="xl">${lbl}</div><div class="lg">${names.filter(n=>B.some(b=>b[n])).map(n=>`<span><i style="background:${acol(n)}"></i>${E(n)}</span>`).join("")}<span class="dim">peak ${Math.max(...tot)} / 15 min</span></div></div>`;
+}
+
+/* ================= ACTIVITY (one agent run = one readable story) ================= */
+function vActivity(){
+  const m=S.m;if(!m){$("#view").innerHTML='<div class="empty">Connecting…</div>';return}
+  const now=Date.now()/1e3;
+  const A=m.agents.filter(a=>!S.pf||a.program===S.pf).map(a=>Object.assign({},a,{st:agentState(a,m.agents)}))
+    .sort((a,b)=>(ACTIVE.includes(b.st.k))-(ACTIVE.includes(a.st.k))||b.last-a.last);
+  if(!A.length){$("#view").innerHTML=`<div class="ph"><h1>Activity</h1></div><div class="empty">No agent runs${S.pf?" for "+E(pname(S.pf)):""} yet. Start the harness with <code>hackbot</code>; every agent it starts shows up here.</div>`;return}
+  if(!A.some(a=>a.agent_id===S.asel))S.asel=A[0].agent_id;
+  const a=A.find(x=>x.agent_id===S.asel);
+  const rows=S.act.filter(r=>r.agent_id===a.agent_id).slice().sort((x,y)=>x.id-y.id);
+  const sig=JSON.stringify([S.pf,S.asel,S.araw,A.map(x=>[x.agent_id,x.st.k,x.tools,x.errors]),rows.length&&rows[rows.length-1].id,Math.floor(now/30)]);
+  if(sig===S.asig&&$("#actv"))return;S.asig=sig;
+  const steps=runSteps(rows),fails=steps.filter(s=>s.fail).length,n=ANAME(a);
+  steps.filter(s=>s.k==="spawn").forEach(s=>{const r=rows.find(x=>x.id===s.id),ty=r&&r.tool;
+    const ch=m.agents.filter(x=>x.session_id===a.session_id&&ANAME(x)===ty&&x.started>=s.ts-5).sort((x,y)=>x.started-y.started)[0];
+    if(!ch)return;const cs=agentState(ch,m.agents);s.child=ch.agent_id;
+    s.sub=ACTIVE.includes(cs.k)?`<span class="dot ${E(cs.k)}"></span>${E(cs.label)} — ${ch.tools} actions so far · open its run →`
+      :`<span class="ok">Finished in ${dur((ch.ended||ch.last)-ch.started)}:</span> ${E(short(ch.last_msg||"",300))} <span class="dim">open its run →</span>`});
+  const runItem=x=>`<a class="ri ${x.agent_id===S.asel?"on":""}" href="#/activity/${encodeURIComponent(x.agent_id)}"><div><span class="dot ${E(x.st.k)}"></span><b>${E(ANAME(x))}</b> <span class="mut">${E(x.st.label)}</span></div>
+     <div class="rt">${E(short(x.task||"",110))||'<span class="dim">—</span>'}</div>
+     <div class="dim">${!S.pf&&x.program?E(pname(x.program))+" · ":""}${x.tools} actions${x.errors?` · <span class="err">${x.errors} failed</span>`:""} · ${ACTIVE.includes(x.st.k)?dur(now-x.started):ago(x.last)}</div></a>`;
+  const live=A.filter(x=>ACTIVE.includes(x.st.k)),past=A.filter(x=>!ACTIVE.includes(x.st.k));
+  $("#view").innerHTML=`<div id="actv"><div class="ph"><h1>Activity</h1><span class="meta">${A.length} agent run${A.length>1?"s":""}${S.pf?" on "+E(pname(S.pf)):""} · pick one to read what it did</span></div>
+   <div class="split"><div class="runs">${live.length?`<div class="rg">Now</div>${live.map(runItem).join("")}`:""}${past.length?`<div class="rg">Earlier</div>${past.slice(0,60).map(runItem).join("")}`:""}</div>
+   <div class="story">
+    <div class="ph"><h1 style="font-size:17px"><span class="dot ${E(a.st.k)}"></span>${E(n)}</h1><span class="mut">${E(a.st.label)}</span><span class="sp"></span>
+     <div class="seg" id="araw"><button data-r="0" class="${S.araw?"":"on"}">Story</button><button data-r="1" class="${S.araw?"on":""}">Raw log</button></div></div>
+    <div class="facts">${a.program?`<span>${E(pname(a.program))}</span>`:""}<span>started ${hm(a.started).slice(0,5)}</span><span>${ACTIVE.includes(a.st.k)?"running for "+dur(now-a.started):a.ended?"took "+dur(a.ended-a.started):"last seen "+ago(a.last)}</span>
+     <span>${a.tools} actions</span>${a.errors?`<span class="err">${a.errors} failed</span>`:""}${a.target?`<span class="mono">${E(a.target)}</span>`:""}</div>
+    <div class="box"><div class="bl">${n==="harness"?"Your instruction":"Task from the harness"}</div>${E(a.task||"")||'<span class="dim">—</span>'}</div>
+    ${S.araw?`<div class="log">${rows.slice().reverse().map(r=>logRow(r,false)).join("")}</div>`:
+     `<div class="steps">${steps.map(s=>`<div class="sr ${KCLS[s.k]||""} ${s.fail?"error":""}" ${s.child?`data-run="${E(s.child)}"`:s.fail?`data-i="${s.fail}"`:`data-i="${s.id}"`}><span class="t">${hm(s.ts).slice(0,5)}</span>
+       <span class="x">${s.fail?"<b>Failed:</b> ":""}${s.t}${s.sub?`<div class="sub2">${s.sub}</div>`:""}${s.items?`<div class="items">${s.items.map(x=>`<div>${x}</div>`).join("")}</div>`:""}</span><span class="d">${fmtDur(s.dur)}</span></div>`).join("")||'<div class="dim">No actions yet.</div>'}
+       ${ACTIVE.includes(a.st.k)&&a.st.k!=="you"?`<div class="sr live"><span class="t"></span><span class="x"><span class="dot running"></span>${a.st.k==="waiting"?E(a.st.label)+"…":"working…"}</span></div>`:""}</div>`}
+    ${a.last_msg&&!ACTIVE.includes(a.st.k)||a.st.k==="you"&&a.last_msg?`<div class="box res"><div class="bl">Result</div>${E(a.last_msg)}</div>`:""}
+    ${fails?`<p class="dim">${fails} action${fails>1?"s":""} failed — click a red line to see the error.</p>`:""}
+   </div></div></div>`;
+  $("#araw").onclick=e=>{const b=e.target.closest("[data-r]");if(b){S.araw=b.dataset.r==="1";S.asig="";vActivity()}};
+  $(".story").onclick=e=>{const c=e.target.closest("[data-run]");if(c){location.hash="#/activity/"+encodeURIComponent(c.dataset.run);return}
+    const r=e.target.closest("[data-i]");if(r)openActivity(+r.dataset.i)};
+}
+function logRow(r,withProg){
+  const cls={PostToolUseFailure:"fail",UserPromptSubmit:"you",Stop:"done",SubagentStop:"done",spawn:"spawn"}[r.event]||"";
+  const kind=r.event==="UserPromptSubmit"?"prompt":r.event==="Stop"||r.event==="SubagentStop"?"finished":r.event==="spawn"?"spawn "+(r.tool||""):r.event==="PostToolUseFailure"?(r.tool||"")+" failed":r.event==="PostToolUse"?(r.tool||"")+" done":r.tool||r.event;
+  const d=r.duration_ms?fmtDur(r.duration_ms):"";
+  return `<div class="lr ${cls}" data-i="${r.id}"><span class="t mono">${hm(r.ts)}</span><span class="k">${E(kind)}</span><span class="s mono">${E(r.summary)}</span><span class="x">${E(d)}</span></div>`;
+}
+async function openActivity(i){
+  let r;try{r=await api("/api/activity/"+i)}catch(e){return}
+  let det=r.detail||"";try{det=JSON.stringify(JSON.parse(det),null,2)}catch(e){}
+  const d=r.event==="PostToolUseFailure"?{t:"<b>Failed:</b> "+describe(Object.assign({},r,{event:"PreToolUse"})).t}:describe(r);
+  openDrawer(`${E(ANAME(r))} · ${hm(r.ts)}`,`<div style="font-size:14px;margin-bottom:14px">${d.t}</div><div class="kv">
+    <span>When</span><span>${ts(r.ts)}</span><span>Agent</span><span>${E(ANAME(r))}</span>
+    ${r.program?`<span>Program</span><span>${E(pname(r.program))}</span>`:""}${r.target?`<span>Target</span><span class="mono">${E(r.target)}</span>`:""}
+    ${r.duration_ms?`<span>Took</span><span>${r.duration_ms<1000?r.duration_ms+" ms":r.duration_ms<60000?(r.duration_ms/1000).toFixed(1)+" s":dur(r.duration_ms/1000)}</span>`:""}${r.ok!==null&&r.ok!==undefined?`<span>Result</span><span class="${r.ok?"ok":"err"}">${r.ok?"ok":"failed"}</span>`:""}
+    <span>Tool</span><span class="mono">${E(r.tool||r.event)}</span></div>
+   <h3>${r.event==="PreToolUse"?"Exact input":"Detail"} <span class="dim">— secrets redacted</span></h3><pre>${E(det||r.summary)||"—"}</pre>`);
+}
+
+/* ================= REPORTS (library: disclosed + your own, bin/reports) ================= */
+function mdBody(t){
+  const out=[];let code=null;
+  for(const raw of String(t||"").replace(/\r/g,"").split("\n")){
+    if(/^\s*```/.test(raw)){if(code===null)code=[];else{out.push(`<pre>${E(code.join("\n"))}</pre>`);code=null}continue}
+    if(code!==null){code.push(raw);continue}
+    let l=E(raw);
+    l=l.replace(/!\[([^\]]*)\]\(([^)]+)\)/g,'<span class="dim">[image: $1]</span>')
+       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+       .replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>");
+    const h=raw.match(/^(#{1,4})\s+/);
+    if(h)out.push(`<h3>${l.replace(/^#{1,4}\s+/,"")}</h3>`);
+    else if(/^\s*([-*]|\d+\.)\s+/.test(raw))out.push(`<div class="li">${l.replace(/^\s*([-*]|\d+\.)\s+/,"")}</div>`);
+    else if(/^\s{4,}\S/.test(raw))out.push(`<pre class="ind">${E(raw.slice(4))}</pre>`);
+    else if(raw.trim())out.push(`<p>${l}</p>`);
+  }
+  if(code)out.push(`<pre>${E(code.join("\n"))}</pre>`);
+  return out.join("");
+}
+const RTYPES=[["","All"],["reflected","Reflected"],["stored","Stored"],["dom","DOM"],["blind","Blind"],["generic","Unspecified"]];
+async function vReports(append){
+  const F=S.rf||(S.rf={q:"",class:"xss",type:"",src:"",sort:"best",off:0});
+  if(!append)F.off=0;
+  const qs=new URLSearchParams({q:F.q,class:F.class,type:F.type,src:F.src,sort:F.q?F.sort:(F.sort==="best"?"best":F.sort),limit:"50",off:String(F.off)});
+  let d;try{d=await api("/api/reports?"+qs)}catch(e){$("#view").innerHTML='<div class="empty">Could not load the report library.</div>';return}
+  if(S.route!=="reports")return;
+  if(d.missing){$("#view").innerHTML=`<div class="ph"><h1>Reports</h1></div><div class="empty" style="text-align:left;max-width:640px">
+    The report library is empty. In a terminal:<pre>bin/reports index            # list of every disclosed HackerOne report (one 2 MB download)
+bin/reports import-own       # your own reports from findings/ and archive/
+bin/reports fetch --class xss  # full write-ups, slowly and politely (resumable)</pre></div>`;return}
+  S.rrows=append?(S.rrows||[]).concat(d.rows):d.rows;
+  const T=d.types||{},tot=Object.values(T).reduce((a,b)=>a+b,0);
+  const typeSeg=F.class==="xss"?`<div class="seg" id="rtype">${RTYPES.map(([k,l])=>`<button data-t="${k}" class="${F.type===k?"on":""}">${l}<span class="c">${k?(T[k]||0):tot}</span></button>`).join("")}</div>`:"";
+  const sel=S.rsel&&S.rrows.some(r=>r.id===S.rsel)?S.rsel:(S.rrows[0]&&S.rrows[0].id);
+  if(!append||!$("#rep")){
+  $("#view").innerHTML=`<div id="rep"><div class="ph"><h1>Reports</h1><span class="meta">${F.class==="xss"?`${tot.toLocaleString()} XSS reports · ${d.full} with the full write-up downloaded · `:""}${d.own} of your own</span></div>
+   ${F.class==="xss"&&d.full<tot*0.5?`<div class="note">Most reports are titles only so far. To download the full write-ups, run <code>bin/reports fetch --class xss</code> in a terminal (≈2–3 h, one request every few seconds, safe to stop and resume).</div>`:""}
+   <div class="bar"><input id="rq" placeholder="Search the write-ups: csp bypass, angular, postMessage, svg, markdown…" value="${E(F.q)}" style="flex:1;min-width:260px">
+    <select id="rclass"><option value="xss">XSS</option><option value="all">All classes</option></select>
+    <div class="seg" id="rsrc">${[["","All"],["own","Mine"],["hackerone","Disclosed"]].map(([k,l])=>`<button data-s="${k}" class="${F.src===k?"on":""}">${l}</button>`).join("")}</div>
+    <select id="rsort">${[["best",F.q?"Best match":"Most useful"],["bounty","Highest bounty"],["votes","Most upvoted"],["new","Newest"]].map(([k,l])=>`<option value="${k}" ${F.sort===k?"selected":""}>${l}</option>`).join("")}</select></div>
+   ${typeSeg}
+   <div class="split rsplit"><div class="runs" id="rlist"></div><div class="story" id="rread"></div></div></div>`;
+  $("#rclass").value=F.class;
+  let tmr;$("#rq").oninput=e=>{clearTimeout(tmr);tmr=setTimeout(()=>{F.q=e.target.value;vReports()},300)};
+  $("#rclass").onchange=e=>{F.class=e.target.value;F.type="";vReports()};
+  $("#rsort").onchange=e=>{F.sort=e.target.value;vReports()};
+  $("#rsrc").onclick=e=>{const b=e.target.closest("[data-s]");if(b){F.src=b.dataset.s;vReports()}};
+  if($("#rtype"))$("#rtype").onclick=e=>{const b=e.target.closest("[data-t]");if(b){F.type=b.dataset.t;vReports()}};
+  $("#rlist").onclick=e=>{const m=e.target.closest("#rmore");if(m){F.off+=50;return vReports(true)}
+    const r=e.target.closest("[data-id]");if(r){S.rsel=r.dataset.id;document.querySelectorAll("#rlist .ri").forEach(x=>x.classList.toggle("on",x===r));readReport(r.dataset.id)}};
+  }
+  const money=b=>b?"$"+Math.round(b).toLocaleString():"";
+  $("#rlist").innerHTML=`<div class="rg">${d.total.toLocaleString()} result${d.total===1?"":"s"}</div>`+S.rrows.map(r=>`<a class="ri ${r.id===sel?"on":""}" data-id="${E(r.id)}">
+     <div><b>${E(r.title)}</b></div>
+     <div class="dim">${r.source==="own"?'<span class="mine">yours · '+E(r.status)+'</span> · ':""}${E(r.program||"")}${r.subtype?" · "+E(r.subtype):""}${r.bounty?` · <span class="ok">${money(r.bounty)}</span>`:""}${r.status==="indexed"?" · title only":""}</div>
+     ${r.snip?`<div class="snip">${E(r.snip).replace(/\[\[/g,"<mark>").replace(/\]\]/g,"</mark>")}</div>`:""}</a>`).join("")+
+     (S.rrows.length<d.total?`<button id="rmore" class="more">Show 50 more</button>`:"")+(d.total?"":'<div class="empty">No report matches.</div>');
+  if(sel&&!append)readReport(sel);
+}
+async function readReport(id){
+  let r;try{r=await api("/api/reports/"+encodeURIComponent(id))}catch(e){return}
+  const money=r.bounty?"$"+Math.round(r.bounty).toLocaleString():"no bounty";
+  let att=[];try{att=JSON.parse(r.attachments||"[]")}catch(e){}
+  $("#rread").innerHTML=`<h1 style="font-size:18px;margin:0 0 6px">${E(r.title)}</h1>
+   <div class="facts">${r.source==="own"?`<span class="mine">your report · ${E(r.status)}</span>`:""}${r.program?`<span>${E(r.program)}</span>`:""}${r.asset?`<span class="mono">${E(r.asset)}</span>`:""}
+    <span>${E(r.weakness||r.class||"")}</span>${r.severity?`<span class="sev ${E(r.severity)}">${E(r.severity)}${r.cvss?" "+r.cvss:""}</span>`:""}
+    ${r.source==="own"?"":`<span class="${r.bounty?"ok":"dim"}">${money}</span><span>${r.upvotes||0} upvotes</span>`}${r.disclosed_at?`<span>disclosed ${E(r.disclosed_at.slice(0,10))}</span>`:""}
+    ${r.url?`<a href="${E(r.url)}" target="_blank" rel="noopener noreferrer">open on HackerOne ↗</a>`:r.path?`<span class="mono dim">${E(r.path)}</span>`:""}</div>
+   ${att.length?`<div class="dim" style="margin-bottom:8px">Attachments (on HackerOne): ${att.map(E).join(", ")}</div>`:""}
+   <div class="doc">${r.body?mdBody(r.body):r.status==="no-text"?'<div class="dim">This report was disclosed with the title only — the program hid the details.</div>'
+     :'<div class="dim">Only the title is downloaded. Run <code>bin/reports fetch --class xss</code> to get the full write-up.</div>'}</div>`;
+  $("#rread").scrollTop=0;
+}
+
+/* ================= AGENTS (roster) ================= */
+async function vAgents(){
+  if(!S.ro||Date.now()-S.roT>5000){try{S.ro=await api("/api/roster");S.roT=Date.now()}catch(e){if(!S.ro)return}}
+  const R=S.ro,list=R.main?[...R.agents,R.main]:R.agents;
+  if(!list.some(a=>a.name===S.rsel))S.rsel=(list.find(a=>a.running)||list[0]).name;
+  const sig=JSON.stringify([S.rsel,S.pf,list.map(a=>[a.running,a.runs,a.instances.map(i=>i.last+i.status+(i.current||""))])]);
+  if($("#roster")&&$("#roster").dataset.sig===sig)return;
+  const a=list.find(x=>x.name===S.rsel),now=Date.now()/1e3,sk=Object.fromEntries(R.skills.map(s=>[s.name,s.description]));
+  const inst=a.instances.filter(i=>!S.pf||i.program===S.pf);
+  const live=inst.filter(i=>["running","stalled","idle"].includes(i.status)),past=inst.filter(i=>!live.includes(i));
+  const status=x=>{const r=x.instances.filter(i=>(!S.pf||i.program===S.pf)&&i.status==="running").length;return r?`<span class="ok">${r} working</span>`:'<span class="dim">idle</span>'};
+  $("#view").innerHTML=`<div id="roster" data-sig="${E(sig)}"><div class="ph"><h1>Agents</h1><span class="meta">${R.main?`${R.agents.length} specialists + your main session`:`the harness + ${R.agents.length-1} specialists — each does exactly one thing`}${S.pf?` · showing work on ${E(pname(S.pf))}`:""}</span></div>
+   <div class="intel"><div class="ik">${list.map(x=>`<a href="#/agents/${encodeURIComponent(x.name)}" class="${x.name===S.rsel?"on":""}"><span>${E(x.name)}</span><span style="font-size:12px">${status(x)}</span></a>`).join("")}</div>
+   <div>
+    <div class="ph"><h1 style="font-size:16px">${E(a.name)}</h1>${a.model?`<span class="mut">model: ${E(a.model)}</span>`:""}${a.file?`<a href="#" data-doc="${E(a.file)}">Definition</a>`:""}</div>
+    <p class="mut" style="max-width:900px;margin:6px 0 0">${E(a.description)}</p>
+    <h2>Working now <span class="c">${live.length}</span></h2>
+    ${live.length?`<table><thead><tr><th>Status</th><th>Program</th><th>Task</th><th>Doing now</th><th class="num">Tools</th><th class="num">Time</th></tr></thead><tbody>${live.map(i=>`<tr class="r" data-run="${E(i.agent_id)}">
+      <td class="w1"><span class="dot ${E(i.status)}"></span>${E(ALABEL[i.status]||i.status)}</td><td class="w1">${E(pname(i.program))||'<span class="dim">—</span>'}</td>
+      <td class="clip" style="width:30%">${E(i.task)||'<span class="dim">—</span>'}</td><td class="clip mono">${E(i.current)||'<span class="dim">—</span>'}</td>
+      <td class="num w1">${i.tools}${i.errors?` <span class="err">${i.errors} err</span>`:""}</td><td class="num w1 mut">${dur(now-i.started)}</td></tr>`).join("")}</tbody></table>`
+     :`<div class="dim">Not running${S.pf?` on ${E(pname(S.pf))}`:""}. ${a.name==="main session"||a.name==="harness"?"Start it with <code>hackbot</code> (or <code>claude --agent harness</code>) in the hackbot folder.":`The harness spawns it when work of this kind comes up.`}</div>`}
+    <div class="cols" style="margin-top:8px">
+     <div>${!a.skills.length&&a.library.length?`<h2>Skills</h2><div class="mut">No shared skills — everything it knows is in its own knowledge library below.</div>`:""}
+      ${a.skills.length?`<h2>Skills it uses <span class="c">${a.skills.length}</span></h2><table><tbody>${a.skills.map(n=>`<tr class="r" data-doc=".claude/skills/${E(n)}/SKILL.md"><td class="w1 mono">${E(n)}</td><td class="mut">${E((sk[n]||"").split(/(?<=\.)\s/)[0])}</td></tr>`).join("")}</tbody></table>`:""}
+      ${a.library.length?`<h2>What it knows <span class="c">knowledge library · ${a.library.length} chapters · click to read</span></h2><table><tbody>${a.library.map(l=>`<tr class="r" data-doc="${E(l.file)}"><td>${E(l.title)}</td></tr>`).join("")}</tbody></table>`:""}</div>
+     <div>${a.tools.length?`<h2>Tools</h2><div class="mut">${E(a.tools.join(", "))}</div>`:""}
+      ${a.bin.length?`<h2>Commands</h2><div class="mono mut" style="line-height:1.9">${a.bin.map(b=>"bin/"+E(b)).join("<br>")}</div>`:""}
+      ${a.sections.length?`<h2>Methodology</h2><ul class="why" style="margin:0">${a.sections.map(x=>`<li>${E(x)}</li>`).join("")}</ul>`:""}</div></div>
+    <h2>Recent runs <span class="c">${a.runs} total</span></h2>
+    ${past.length?`<table><thead><tr><th>When</th><th>Program</th><th>Task</th><th>Result</th><th class="num">Tools</th><th class="num">Took</th></tr></thead><tbody>${past.slice(0,25).map(i=>`<tr class="r" data-run="${E(i.agent_id)}">
+      <td class="w1 mut">${ago(i.last)}</td><td class="w1">${E(pname(i.program))||'<span class="dim">—</span>'}</td><td class="clip" style="width:30%">${E(i.task)||'<span class="dim">—</span>'}</td>
+      <td class="clip mut">${E((i.last_msg||"").slice(0,200))||'<span class="dim">—</span>'}</td><td class="num w1">${i.tools}${i.errors?` <span class="err">${i.errors} err</span>`:""}</td>
+      <td class="num w1 mut">${i.ended?dur(i.ended-i.started):"—"}</td></tr>`).join("")}</tbody></table>`:'<div class="dim">No finished runs yet.</div>'}
+   </div></div></div>`;
+  $("#roster").onclick=e=>{const d=e.target.closest("[data-doc]");if(d){e.preventDefault();return openDoc(d.dataset.doc)}
+    const r=e.target.closest("[data-run]");if(r){S.lv.agent=r.dataset.run;const i=a.instances.find(x=>x.agent_id===r.dataset.run);if(i&&i.program&&S.pf!==i.program)setPf(i.program,true);location.hash="#/activity/"+encodeURIComponent(r.dataset.run)}};
+}
+async function openDoc(p){openDrawer(`<span class="mono">${E(p)}</span>`,`<pre id="db" style="max-height:none">Loading…</pre>`);
+  try{const r=await api("/api/doc?path="+encodeURIComponent(p));$("#db").textContent=r.text}catch(e){$("#db").textContent="(cannot read)"}}
+
+/* ================= FINDINGS › TEST PLAN (bin/hyp) ================= */
+const HST=["testing","untested","confirmed","blocked","rejected"];
+async function fPlan(){
+  let d;try{d=await api("/api/hyps")}catch(e){$("#fbody").innerHTML='<div class="empty">Could not load the test plan.</div>';return}
+  if(S.fv.view!=="plan")return;
+  const H=d.hyps.filter(h=>!S.pf||h.program===S.pf),f=S.hpf||"open";
+  const cnt={};H.forEach(h=>cnt[h.status]=(cnt[h.status]||0)+1);
+  const L=H.filter(h=>f==="all"||(f==="open"?["testing","untested","blocked"].includes(h.status):h.status===f))
+    .sort((a,b)=>a.host.localeCompare(b.host)||HST.indexOf(a.status)-HST.indexOf(b.status));
+  const cls={testing:"",untested:"mut",confirmed:"ok",blocked:"warn",rejected:"dim"};
+  $("#fbody").innerHTML=`<p class="mut" style="margin:12px 0">What each agent planned to test on each host, and what came of it — so nothing is tested twice.
+    Agents write it with <code>bin/hyp</code>; a rejected idea always says why.</p>
+   <div class="bar"><div class="seg" id="hseg">${[["open","Open",(cnt.testing||0)+(cnt.untested||0)+(cnt.blocked||0)],...HST.map(s=>[s,s[0].toUpperCase()+s.slice(1),cnt[s]||0]),["all","All",H.length]]
+     .map(([k,l,n])=>`<button data-h="${k}" class="${f===k?"on":""}">${l}<span class="k">${n}</span></button>`).join("")}</div></div>
+   ${L.length?`<table><thead><tr><th>Host</th><th>Status</th><th>Class</th><th>Surface</th><th>Idea / result</th><th>Agent</th><th class="num">Updated</th></tr></thead><tbody>
+   ${L.map(h=>`<tr><td class="mono w1">${E(h.host)}</td><td class="w1 ${cls[h.status]||""}">${E(h.status)}${h.finding?` <a href="#" data-fid="${E(h.finding)}">${E(h.finding)}</a>`:""}</td><td class="w1">${E(h.class)}</td>
+     <td class="mono">${E(h.surface)}</td><td>${E(h.idea)}${h.note?`<div class="${h.status==="rejected"?"mut":""}" style="margin-top:3px">→ ${E(h.note)}</div>`:""}</td>
+     <td class="w1 mut">${E(h.agent||"")}</td><td class="num w1 dim">${ago(h.updated)}</td></tr>`).join("")}</tbody></table>`
+     :`<div class="empty">${H.length?"Nothing in this filter.":"No test plan yet. The recon-agent adds ideas from its app profiles; the xss-agent adds and closes them as it tests."}</div>`}`;
+  $("#hseg").onclick=e=>{const b=e.target.closest("[data-h]");if(b){S.hpf=b.dataset.h;fPlan()}};
+  $("#fbody").querySelectorAll("[data-fid]").forEach(a=>a.onclick=ev=>{ev.preventDefault();openFinding(a.dataset.fid)});
+}
+
+/* ================= FINDINGS ================= */
+const ST_ORDER=["lead","candidate","validated","reported","accepted","hold","duplicate","rejected"];
+const CLOSED=["rejected","duplicate","invalid","wontfix","na","informative","dead"];
+const SEV_ORD={Critical:0,High:1,Medium:2,Low:3,Info:4};
+async function vFindings(){
+  if(!S.fd||Date.now()-S.fdT>15000){try{S.fd=await api("/api/findings");S.fdT=Date.now()}catch(e){if(!S.fd)return}
+    if($("#find"))return fBody()}
+  if(!$("#find")){
+    $("#view").innerHTML=`<div id="find"><div class="ph"><h1>Findings${S.pf?" · "+E(pname(S.pf)):""}</h1><span class="meta" id="fsum"></span></div>
+     <div class="sub" id="fview"><a href="#" data-v="kb">Knowledge base</a><a href="#" data-v="plan">Test plan</a><a href="#" data-v="files">Files on disk</a></div><div id="fbody"></div></div>`;
+    $("#fview").onclick=e=>{const a=e.target.closest("[data-v]");if(!a)return;e.preventDefault();S.fv.view=a.dataset.v;fBody(true)};
+    fBody(true);
+  }
+}
+const kbMine=()=>S.fd.kb.filter(k=>!S.pf||k.c2_program===S.pf);
+function fBody(full){
+  const kb=kbMine(),F=S.fv;
+  const cnt={};kb.forEach(k=>{const s=k.status||"lead";cnt[s]=(cnt[s]||0)+1});
+  const act=kb.filter(k=>!CLOSED.includes(k.status||"lead")).length;
+  $("#fsum").innerHTML=`<span><b>${kb.length}</b> total</span><span><b>${act}</b> open</span>${cnt.validated?`<span><b>${cnt.validated}</b> validated</span>`:""}${cnt.reported?`<span><b>${cnt.reported}</b> reported</span>`:""}`;
+  $$("#fview a").forEach(a=>a.classList.toggle("on",a.dataset.v===F.view));
+  if(F.view==="files")return fFiles();
+  if(F.view==="plan")return fPlan();
+  if(full||!$("#ftable")){
+    const sts=[...new Set(kb.map(k=>k.status||"lead"))].sort((a,b)=>(ST_ORDER.indexOf(a)+99)%99-(ST_ORDER.indexOf(b)+99)%99);
+    $("#fbody").innerHTML=`<div class="bar"><div class="seg" id="fseg">${[["active","Open",act],...sts.map(s=>[s,s[0].toUpperCase()+s.slice(1),cnt[s]]),["all","All",kb.length]]
+      .map(([k,l,n])=>`<button data-s="${E(k)}" class="${F.seg===k?"on":""}">${E(l)}<span class="k">${n}</span></button>`).join("")}</div>
+      <span class="sp"></span><input type="search" id="fq" placeholder="Search title, host, class, ID" value="${E(F.q)}">
+      <select id="fs"><option value="">Any severity</option>${Object.keys(SEV_ORD).map(s=>`<option ${F.sev===s?"selected":""}>${s}</option>`).join("")}</select></div><div id="ftable"></div>`;
+    $("#fseg").onclick=e=>{const b=e.target.closest("[data-s]");if(!b)return;F.seg=b.dataset.s;$$("#fseg button").forEach(x=>x.classList.toggle("on",x===b));fTable()};
+    $("#fq").oninput=e=>{F.q=e.target.value;fTable()};
+    $("#fs").onchange=e=>{F.sev=e.target.value;fTable()};
+    $("#ftable").onclick=e=>{const r=e.target.closest("[data-k]");if(r){$$("#ftable tr.sel").forEach(x=>x.classList.remove("sel"));r.classList.add("sel");openFinding(r.dataset.k)}};
+  }
+  fTable();
+}
+function fTable(){
+  const F=S.fv,q=F.q.toLowerCase();
+  const L=kbMine().filter(k=>{const s=k.status||"lead";
+    return (F.seg==="all"||(F.seg==="active"?!CLOSED.includes(s):s===F.seg))&&(!F.sev||k.severity===F.sev)&&
+      (!q||[k.id,k.title,k.target,k.url,k.class,k.notes].join(" ").toLowerCase().includes(q))})
+   .sort((a,b)=>(SEV_ORD[a.severity]??9)-(SEV_ORD[b.severity]??9)||((ST_ORDER.indexOf(a.status||"lead")+99)%99)-((ST_ORDER.indexOf(b.status||"lead")+99)%99)||(b.score||0)-(a.score||0));
+  const showSt=F.seg==="active"||F.seg==="all",showP=!S.pf;
+  $("#ftable").innerHTML=L.length?`<table><thead><tr><th>Severity</th><th>ID</th><th>Title</th><th>Target</th><th>Class</th>${showP?"<th>Program</th>":""}${showSt?"<th>Status</th>":""}</tr></thead><tbody>${L.map(k=>{
+    const sv=(k.severity||"unknown").toLowerCase();
+    return `<tr class="r" data-k="${E(k.id)}"><td class="w1"><span class="sev ${E(sv)}">${sv==="unknown"?"—":E(k.severity)}</span>${k.score?` <span class="dim">${E(k.score)}</span>`:""}</td>
+    <td class="w1 mono mut">${E(k.id)}</td><td class="clip" title="${E(k.title)}">${E(k.title)}</td><td class="w1 mono mut">${E(k.target)}</td>
+    <td class="w1 mut">${E(String(k.class||"").slice(0,32))}</td>${showP?`<td class="w1 mut">${E(pname(k.c2_program)||k.program||"")}</td>`:""}${showSt?`<td class="w1 mut">${E(k.status||"lead")}</td>`:""}</tr>`}).join("")}</tbody></table>`
+   :`<div class="empty">No findings match.</div>`;
+}
+async function openFinding(id){
+  const k=S.fd.kb.find(x=>x.id===id);if(!k)return;
+  const sv=(k.severity||"unknown").toLowerCase(),when=typeof k.ts==="number"?ts(k.ts):String(k.ts||"");
+  const F=[["Severity",`<span class="sev ${E(sv)}">${E(k.severity&&k.severity!=="Unknown"?k.severity:"not scored")}${k.score?` · ${E(k.score)}`:""}</span>`],
+    ["Status",E(k.status||"lead")],["Program",E(k.program)],["Target",`<span class="mono">${E(k.target)}</span>`],
+    ["URL",safeUrl(k.url)?`<a class="mono" href="${E(k.url)}" target="_blank" rel="noopener noreferrer">${E(k.url)}</a>`:`<span class="mono">${E(k.url)}</span>`],
+    ["Class",E(k.class)],["OWASP",E(k.owasp)],["CVSS",`<span class="mono">${E(k.cvss)}</span>`],["Recorded",E(when)]];
+  const known=["id","title","severity","score","status","program","target","url","class","owasp","cvss","ts","notes","evidence","c2_program","evidence_ok"];
+  const extra=Object.keys(k).filter(x=>!known.includes(x)&&k[x]!==""&&k[x]!==null);
+  openDrawer(`<span class="mono dim">${E(k.id)}</span>`,`<div style="font-size:15px;font-weight:600;margin-bottom:16px">${E(k.title)}</div>
+   <div class="kv">${F.filter(([l,v])=>v&&!/^<span[^>]*><\/span>$/.test(v)).map(([l,v])=>`<span>${l}</span><span>${v}</span>`).join("")}
+   ${extra.map(x=>`<span>${E(x)}</span><span>${E(typeof k[x]==="object"?JSON.stringify(k[x]):k[x])}</span>`).join("")}</div>
+   ${k.evidence?`<h3>Evidence</h3>${k.evidence_ok?`<div class="dim mono" style="margin-bottom:6px">${E(k.evidence)}</div><pre id="evb">Loading…</pre>`:`<pre>${E(k.evidence)}</pre>`}`:""}
+   ${k.notes?`<h3>Notes</h3><pre>${E(k.notes)}</pre>`:""}`);
+  if(k.evidence_ok){try{const r=await api("/api/file?path="+encodeURIComponent(k.evidence));$("#evb").textContent=r.text}catch(e){$("#evb").textContent="(cannot read)"}}
+}
+function fFiles(){
+  const F=S.fv,files=S.fd.files,dirs=["candidates","validated","reports","evidence","handoff"];
+  const ids=new Set(kbMine().map(k=>k.id)),mine=f=>!S.pf||[...f.path.matchAll(/F-\d{3,5}/g)].some(m=>ids.has(m[0]));
+  $("#fbody").innerHTML=`<div class="bar"><div class="seg" id="fdirs">${dirs.map(d=>`<button data-d="${d}" class="${F.dir===d?"on":""}">${d[0].toUpperCase()+d.slice(1)}<span class="k">${files.filter(f=>f.dir===d&&mine(f)).length}</span></button>`).join("")}</div></div>
+   <div id="flist"></div>`;
+  const L=files.filter(f=>f.dir===F.dir&&mine(f)).sort((a,b)=>b.mtime-a.mtime).slice(0,500);
+  $("#flist").innerHTML=L.length?`<table><thead><tr><th>File</th><th>Title</th><th class="num">Modified</th><th class="num">Size</th></tr></thead><tbody>${L.map(f=>`<tr class="r" data-f="${E(f.path)}">
+    <td class="w1 mono">${E(f.path.replace("findings/"+f.dir+"/",""))}</td><td class="clip mut">${E(f.title)}</td><td class="num w1 mut">${ago(f.mtime)}</td><td class="num w1 mut">${(f.size/1024).toFixed(1)} KB</td></tr>`).join("")}</tbody></table>`:'<div class="empty">Empty.</div>';
+  $("#fdirs").onclick=e=>{const b=e.target.closest("[data-d]");if(b){F.dir=b.dataset.d;fFiles()}};
+  $("#flist").onclick=e=>{const r=e.target.closest("[data-f]");if(r)openFile(r.dataset.f)};
+}
+async function openFile(p){openDrawer(`<span class="mono">${E(p)}</span>`,`<pre id="fb" style="max-height:none">Loading…</pre>`);
+  try{const r=await api("/api/file?path="+encodeURIComponent(p));$("#fb").textContent=r.text}catch(e){$("#fb").textContent="(cannot read)"}}
+
+/* ================= RECON: program list ================= */
+function vRecon(){
+  const P=S.progs;
+  $("#view").innerHTML=`<div class="ph"><h1>Recon</h1><span class="meta">${P.length} program${P.length===1?"":"s"} · pick one in the switcher, or below</span></div>
+   ${P.length?`<table style="margin-top:16px"><thead><tr><th>Program</th><th>Recon'd targets</th><th class="num">Live hosts</th><th class="num">Must-see</th><th class="num">Open findings</th><th class="num">Agents working</th><th class="num">Last activity</th></tr></thead><tbody>${P.map(p=>`<tr class="r" data-p="${E(p.slug)}">
+    <td>${E(p.name)} <span class="dim">${E(p.platform||"")}${p.active?" · active scope.yaml":""}</span></td><td class="mono mut">${E(p.apexes.map(a=>a.apex).join(", "))||'<span class="dim">none yet</span>'}</td>
+    <td class="num">${p.live||'<span class="dim">0</span>'}</td><td class="num">${p.must?`<span class="tier must-see">${p.must}</span>`:'<span class="dim">0</span>'}</td>
+    <td class="num">${p.findings_open||'<span class="dim">0</span>'}</td><td class="num">${p.agents_running?`<span class="ok">${p.agents_running}</span>`:'<span class="dim">0</span>'}</td><td class="num mut">${ago(p.last)}</td></tr>`).join("")}</tbody></table>`
+   :`<div class="empty">No programs. Add scope files under <code>scopes/</code>.</div>`}`;
+  $("#view").onclick=e=>{const r=e.target.closest("[data-p]");if(r&&S.route==="recon")setPf(r.dataset.p)};
+}
+
+/* ================= RECON: program ================= */
+const PHASES=["passive","dns","takeover","ports","http","shots","wellknown","urls","js","srcmaps","params","nuclei","profile","report"];
+async function vProgram(){
+  let d;try{d=await api("/api/p/"+encodeURIComponent(S.slug))}catch(e){$("#view").innerHTML='<div class="empty">Program not found.</div>';return}
+  const sig=[S.slug,S.ptab,d.events[0]?.id,d.hosts.length,d.apexes.map(a=>a.updated+a.state+a.phase).join(),d.hosts.map(h=>h.tier+h.notes).join().length,
+    S.act.filter(r=>r.program===S.slug).length].join("|");
+  if(sig===S.psig&&$("#prog"))return;
+  S.psig=sig;S.pd=d;
+  if(!$("#prog")){$("#view").innerHTML=`<div id="prog"><div id="phead"></div><div class="sub" id="psub"></div><div id="pbody"></div></div>`;
+    $("#psub").onclick=e=>{const a=e.target.closest("[data-t]");if(!a)return;e.preventDefault();location.hash="#/recon/"+encodeURIComponent(S.slug)+"/"+a.dataset.t};
+    $("#pbody").onclick=pClick;}
+  pHead();
+  if(S.ptab==="hosts"&&$("#htable"))return hTable();
+  ({report:vReport,hosts:vHosts,intel:vIntel,stack:vStack,coverage:vCoverage,activity:vPActivity}[S.ptab]||vHosts)();
+}
+function pHead(){
+  const d=S.pd,p=d.program,H=d.hosts;
+  const running=d.apexes.filter(a=>a.state==="running");
+  const nin=p.scope_in.length,nout=p.scope_out.length;
+  $("#phead").innerHTML=`<div class="ph"><h1>${E(p.name||p.slug)}</h1>${p.platform?`<span class="mut">${E(p.platform)}</span>`:""}
+    ${safeUrl(p.policy_url)?`<a href="${E(p.policy_url)}" target="_blank" rel="noopener noreferrer">Policy ↗</a>`:""}</div>
+   <div class="meta">${d.apexes.map(a=>`<span><span class="mono">${E(a.apex)}</span> <span class="dim">${a.state==="running"?"recon running":"updated "+ago(a.updated)}</span></span>`).join("")}
+    ${nin+nout?`<details class="scope" ${S.scopeOpen?"open":""}><summary>Scope: ${nin} in${nout?`, ${nout} out`:""} ▾</summary><div class="scopel mono">${p.scope_in.map(x=>`<span>${E(x)}</span>`).join("")}${p.scope_out.map(x=>`<span class="out">not ${E(x)}</span>`).join("")}</div></details>`:""}</div>
+   ${running.map(a=>{const i=Math.max(0,PHASES.indexOf(a.phase));return `<div class="run"><span class="dot running"></span><span><span class="mono">${E(a.apex)}</span> — phase <b>${E(a.phase||"starting")}</b></span><span class="pg"><i style="width:${((i+1)/PHASES.length*100).toFixed(0)}%"></i></span><span class="dim">${ago(a.updated)}</span></div>`}).join("")}`;
+  const sc=$("#phead details");sc&&sc.addEventListener("toggle",()=>S.scopeOpen=sc.open);
+  const ak=apexKinds(),intelN=Object.values(ak).filter(n=>n>0).length;
+  const steps=Object.keys(d.steps).length,doneSteps=d.apexes.length?Math.max(...d.apexes.map(a=>Object.values(a.steps).filter(s=>s.state==="done"||s.state==="skipped").length)):0;
+  const acts=S.act.filter(r=>r.program===S.slug).length+d.events.length;
+  $("#psub").innerHTML=[["report","Recon report",""],["hosts","Hosts",H.filter(h=>h.alive).length],["intel","Intel",intelN],["stack","Stack",d.stack.length],["coverage","Coverage",`${doneSteps}/${steps}`],["activity","Activity",acts]]
+    .map(([k,l,n])=>`<a href="#" data-t="${k}" class="${S.ptab===k?"on":""}">${l}${n!==""?`<span class="k">${n}</span>`:""}</a>`).join("");
+}
+function pClick(e){
+  const h=e.target.closest("[data-h]");if(h&&!e.target.closest("a")){$$("#pbody tr.sel").forEach(x=>x.classList.remove("sel"));if(h.tagName==="TR")h.classList.add("sel");return openHost(h.dataset.h)}
+  const t=e.target.closest("[data-tech]");if(t){S.hf.tech=t.dataset.tech;S.hf.live=false;location.hash="#/recon/"+encodeURIComponent(S.slug)+"/hosts";return}
+  const k=e.target.closest("[data-kind]");if(k){e.preventDefault();S.intel.kind=k.dataset.kind;vIntel();return}
+  const f=e.target.closest("[data-ft]");if(f){e.preventDefault();const v=f.dataset.ft;S.hf.new=v==="new";S.hf.tier=v==="new"?"":v;vHosts();return}
+}
+
+function mdLite(t){return E(t).split("\n").map(l=>l.startsWith("## ")?`<h3>${l.slice(3)}</h3>`:l.startsWith("- ")?`<div class="li">${l.slice(2)}</div>`:l.trim()?`<p>${l}</p>`:"").join("")
+  .replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>").replace(/`([^`]+)`/g,"<code>$1</code>").replace(/_\(([^)]*)\)_/g,'<span class="dim">($1)</span>')}
+/* --- full recon report (document view of everything the recon agent did) --- */
+const RPH=[["passive","Passive subdomain enumeration","passive","subdomains found (subfinder, crt.sh, archives, chaos, GitHub)"],
+  ["dns","Active DNS: resolve, brute force, permutations","resolved","names resolve"],["takeover","Subdomain takeover check","takeovers","takeover candidates"],
+  ["ports","Port scan (only with program permission)","ports","open ports"],["http","HTTP probing & fingerprinting","live","live web services"],
+  ["intel","Internet-scan intel: Shodan, Censys, urlscan (no target traffic)","@intel","findings lines"],
+  ["shots","Screenshots (gowitness via Caido)","shots","screenshots"],["wellknown","Exposed files sweep (.git, .env, OpenAPI, actuator…)","@wellknown","validated exposures"],
+  ["urls","URL collection (archives + crawl)","urls","URLs"],["auth","Authenticated mapping (your test accounts)","@auth","lines"],["js","JavaScript collection & endpoint extraction","js_endpoints","JS endpoints"],
+  ["deep","Deep recon: hidden JS chunks, removed endpoints, SaaS/SRV/DNSSEC, private-IP names","@deep","findings lines"],
+  ["srcmaps","Source map recovery & source mining","@sourcemaps","source maps recovered"],["params","Parameter inventory & bug-class buckets","params","parameters"],
+  ["nuclei","Nuclei (safe templates)","nuclei","nuclei signals"],["profile","Diff vs last run + app profiles","@profiles","app profiles"],["report","Summary & hand-off","",""]];
+function phaseState(apex){
+  const st={};S.pd.events.filter(e=>e.apex===apex&&(e.kind==="phase"||e.kind==="warn")).slice().reverse().forEach(e=>{
+    const m=e.msg.match(/^phase (\w+) (started|done|failed|aborted)/);if(m)st[m[1]]={s:m[2],ts:e.ts};
+    if(e.msg==="full-recon complete")st.report={s:"done",ts:e.ts}});return st}
+async function vReport(){
+  const d=S.pd,p=d.program;
+  if(!d.apexes.length){$("#pbody").innerHTML=`<div class="doc"><div class="empty">No recon for ${E(p.name)} yet. Ask the harness to "run full recon on &lt;apex&gt;" — this page fills in live as each phase finishes.</div></div>`;return}
+  const arts={};await Promise.all(d.apexes.flatMap(a=>["diff","wellknown","takeovers","deep","intel","auth","xss_targets","rce_targets","quality"].map(async k=>{if((a.artifact_kinds||{})[k]>0){try{arts[a.apex+"|"+k]=await apiAny(`/api/p/${encodeURIComponent(S.slug)}/a/${encodeURIComponent(a.apex)}/${k}`)}catch(e){}}})));
+  const K=Object.keys(d.steps);
+  const html=d.apexes.map(a=>{
+    const c=a.counts||{},ak=a.artifact_kinds||{},ps=phaseState(a.apex),H=d.hosts.filter(h=>h.apex===a.apex),live=H.filter(h=>h.alive);
+    const val=k=>k.startsWith("@")?ak[k.slice(1)]:k==="live"?(c.live||c.alive):c[k];
+    const top=H.filter(h=>["must-see","high"].includes(tierOf(h))).sort((x,y)=>TIERS.indexOf(tierOf(x))-TIERS.indexOf(tierOf(y))||(y.auto_score||0)-(x.auto_score||0));
+    const shots=live.filter(h=>h.shot).sort((x,y)=>TIERS.indexOf(tierOf(x))-TIERS.indexOf(tierOf(y))||x.hkey.localeCompare(y.hkey));
+    const stack={};live.forEach(h=>h.tech.forEach(t=>stack[t]=(stack[t]||0)+1));
+    const wk=arts[a.apex+"|wellknown"]||[],to=arts[a.apex+"|takeovers"]||[],diff=arts[a.apex+"|diff"];
+    const running=a.state==="running";
+    return `<section class="doc">
+     <div class="ph"><h1>${E(a.apex)}</h1><span class="mut">${running?`<span class="dot running"></span>recon running — phase <b>${E(a.phase)}</b>`:`last updated ${ago(a.updated)}`}${a.started?` · started ${E(a.started)}`:""}</span></div>
+     <p class="lead">${[c.passive!=null&&`<b>${c.passive}</b> subdomains found`,c.resolved!=null&&`<b>${c.resolved}</b> resolve`,`<b>${live.length}</b> serve HTTP`,
+       c.shots&&`<b>${c.shots}</b> screenshotted`,top.length&&`<b class="hi">${top.length}</b> worth looking at first`,
+       ak.wellknown&&`<b class="hi">${ak.wellknown}</b> exposed files`,c.takeovers&&`<b class="hi">${c.takeovers}</b> takeover candidates`,
+       c.nuclei&&`<b>${c.nuclei}</b> nuclei signals`,c.urls&&`<b>${c.urls}</b> URLs`,c.js_endpoints&&`<b>${c.js_endpoints}</b> JS endpoints`].filter(Boolean).join(" · ")}.</p>
+
+     ${(()=>{const q=arts[a.apex+"|quality"];if(!q||!q.grade)return"";const bl=(q.checks||[]).filter(x=>x.level==="block"),wa=(q.checks||[]).filter(x=>x.level==="warn");
+       return `<div class="qbox g${E(q.grade)}"><b>Recon quality: ${E(q.grade)}</b> <span class="mut">${q.blockers} blocker${q.blockers===1?"":"s"} · ${q.warnings} warning${q.warnings===1?"":"s"}${q.sources&&Object.keys(q.sources).length?" · sources: "+Object.entries(q.sources).map(([k,v])=>`${E(k)} ${v}`).join(", "):""}</span>
+         ${bl.concat(wa).map(x=>`<div class="${x.level==="block"?"err":"mut"}">${x.level==="block"?"✗":"!"} ${E(x.msg)}${x.fix?` <span class="dim">— ${E(x.fix)}</span>`:""}</div>`).join("")}</div>`})()}
+     <h2>Pipeline</h2>
+     <table><thead><tr><th>Phase</th><th>Status</th><th class="num">Result</th><th></th><th class="num">When</th></tr></thead><tbody>${RPH.map(([k,l,ck,unit])=>{
+       const s=ps[k],v=ck?val(ck):null,cls=!s?"dim":s.s==="done"?"ok":s.s==="started"?"":"err";
+       return `<tr><td>${E(l)}</td><td class="w1 ${cls}">${s?{done:"done",started:"running…",failed:"failed",aborted:"aborted"}[s.s]:"not run"}</td>
+        <td class="num w1">${v!=null&&v!==undefined?`<b>${v}</b>`:'<span class="dim">—</span>'}</td><td class="mut">${v!=null?E(unit):""}</td><td class="num w1 dim">${s?ago(s.ts):""}</td></tr>`}).join("")}</tbody></table>
+
+     ${diff&&typeof diff==="string"&&!/no changes|baseline/.test(diff)?`<h2>What changed since the last run</h2><pre>${E(diff.split("\n").slice(2).join("\n"))}</pre>`:""}
+
+     <h2>Look at these first</h2>
+     ${top.length?`<table><thead><tr><th>Priority</th><th>Host</th><th class="num">HTTP</th><th>Why</th></tr></thead><tbody>${top.map(h=>`<tr class="r" data-h="${E(h.hkey)}"><td class="w1">${tierHtml(tierOf(h))}</td>
+       <td class="w1 mono">${E(h.hkey)}${h.is_new?'<span class="new">new</span>':""}</td><td class="num w1"><span class="${stc(h.status)}">${E(h.status||"—")}</span></td>
+       <td>${h.reason?`<span>${E(h.reason)}${h.bugclass?` <span class="dim">(${E(h.bugclass)})</span>`:""}</span>`:`<span class="mut">${E((h.auto_reasons||[]).slice(0,4).join(" · "))}</span>`}</td></tr>`).join("")}</tbody></table>`
+      :'<p class="dim">Nothing ranked must-see or high yet.</p>'}
+
+     ${wk.length||to.length?`<h2>Exposures & takeovers</h2><table><tbody>
+       ${wk.slice().sort((x,y)=>(y.points||0)-(x.points||0)).map(w=>`<tr><td class="w1">${E(WK[w.check]||w.check)}</td><td class="w1 mono">${E(w.url)}</td><td class="mut">${E(w.evidence)}</td></tr>`).join("")}
+       ${to.map(t=>`<tr><td class="w1 err">takeover?</td><td colspan="2" class="mono">${E(t)}</td></tr>`).join("")}</tbody></table>`:""}
+
+     ${typeof arts[a.apex+"|intel"]==="string"&&arts[a.apex+"|intel"].trim()?`<h2>Internet-scan intel <span class="c">Shodan · Censys · urlscan</span></h2>
+       <div class="md">${mdLite(arts[a.apex+"|intel"].split("\n").slice(1).join("\n"))}</div>`:""}
+     ${typeof arts[a.apex+"|xss_targets"]==="string"&&arts[a.apex+"|xss_targets"].trim()?`<h2>XSS targets <span class="c">hosts ranked by XSS surface — the xss-agent's starting list</span></h2>
+       <div class="md">${mdLite((t=>t.slice(Math.max(0,t.indexOf("## "))))(arts[a.apex+"|xss_targets"]))}</div>`:""}
+     ${typeof arts[a.apex+"|rce_targets"]==="string"&&arts[a.apex+"|rce_targets"].trim()?`<h2>RCE targets <span class="c">hosts ranked by code-execution surface — the rce-agent's starting list</span></h2>
+       <div class="md">${mdLite((t=>t.slice(Math.max(0,t.indexOf("## "))))(arts[a.apex+"|rce_targets"]))}</div>`:""}
+     ${typeof arts[a.apex+"|auth"]==="string"&&arts[a.apex+"|auth"].trim()?`<h2>Behind login <span class="c">what each test account can reach</span></h2>
+       <div class="md">${mdLite(arts[a.apex+"|auth"].split("\n").slice(1).join("\n"))}</div>`:""}
+     ${typeof arts[a.apex+"|deep"]==="string"&&arts[a.apex+"|deep"].trim()?`<h2>Deep recon <span class="c">what automation usually misses</span></h2>
+       <div class="md">${mdLite(arts[a.apex+"|deep"].split("\n").slice(1).join("\n"))}</div>`:""}
+
+     <h2>Screenshots <span class="c">${shots.length} of ${live.length} live services</span></h2>
+     ${shots.length?`<div class="shots">${shots.map(h=>`<div class="sh" data-h="${E(h.hkey)}"><img loading="lazy" src="${E(shotUrl(h))}" alt="">
+       <div class="l">${tierHtml(tierOf(h))}<span class="mono">${E(h.hkey)}</span><span class="${stc(h.status)}">${E(h.status||"")}</span></div><div class="mut" style="font-size:12px">${E(h.title)}</div></div>`).join("")}</div>`
+      :'<p class="dim">No screenshots yet (phase 11).</p>'}
+
+     <h2>Technology</h2>
+     <p>${Object.entries(stack).sort((x,y)=>y[1]-x[1]).slice(0,30).map(([t,n])=>`<a href="#" data-tech="${E(t)}">${E(t)}</a> <span class="dim">${n}</span>`).join(" · ")||'<span class="dim">no data</span>'}</p>
+
+     <h2>Methodology coverage</h2>
+     <table><tbody>${K.map(k=>{const s=a.steps[k];return `<tr><td class="w1"><b>${k}</b></td><td class="w1">${E(d.steps[k])}</td>
+       <td class="w1"><span class="cs ${s?E(s.state):"none"}">${s?E(s.state):"not reported"}</span></td><td class="mut">${E(s?.note||"")}</td></tr>`}).join("")}</tbody></table>
+
+     <h2>All subdomains <span class="c">${H.length}</span></h2>
+     <details class="scope"><summary>Show the full list ▾</summary><table style="margin-top:8px"><thead><tr><th>Host</th><th>State</th><th class="num">HTTP</th><th>Title</th><th>IP / CNAME</th></tr></thead><tbody>
+      ${H.slice().sort((x,y)=>(y.alive-x.alive)||x.hkey.localeCompare(y.hkey)).map(h=>`<tr class="r" data-h="${E(h.hkey)}"><td class="w1 mono">${E(h.hkey)}</td>
+       <td class="w1 mut">${h.alive?"live":h.flags?.resolves?"resolves, no HTTP":"no DNS"}</td><td class="num w1"><span class="${stc(h.status)}">${E(h.status||"")}</span></td>
+       <td class="clip">${E(h.title)}</td><td class="mono mut clip">${E(h.ip||h.cname)}</td></tr>`).join("")}</tbody></table></details>
+    </section>`}).join("");
+  $("#pbody").innerHTML=html;
+}
+
+/* --- hosts --- */
+const WK={dotenv:".env","git-head":".git","git-config":".git config",ds_store:".DS_Store",openapi:"OpenAPI",graphql:"GraphQL",actuator:"actuator",oidc:"OIDC",
+  assetlinks:"Android app links",aasa:"iOS app links","server-status":"server-status","nginx-status":"nginx status",phpinfo:"phpinfo","trace-axd":"trace.axd",
+  elmah:"elmah",jolokia:"jolokia",metrics:"metrics","fe-config":"frontend config","asset-manifest":"asset manifest","ci-config":"CI config",compose:"docker-compose",idea:".idea","swagger-ui":"Swagger UI"};
+function signals(h){
+  const f=h.flags||{},s=[];
+  if(h.reason)s.push(["why",h.reason+(h.bugclass?` (${h.bugclass})`:"")]);
+  if(proxyErr(h))s.push(["dim","Caido error page: upstream unreachable"]);
+  if(f.takeover)s.push(["crit","takeover candidate"]);
+  (f.wellknown||[]).slice().sort((a,b)=>(b.pts||0)-(a.pts||0)).slice(0,3).forEach(w=>s.push([(w.pts||0)>=5?"crit":"high",(WK[w.check]||w.check)+" exposed"]));
+  if(f.nuclei?.length)s.push(["high",`${f.nuclei.length} nuclei`]);
+  if(f.profile?.changed)s.push(["high","changed since last run"]);
+  if(f.login)s.push(["","login form"]);
+  if(f.profile?.sourcemaps)s.push(["","source maps"]);
+  if(f.profile?.api_prefixes?.length)s.push(["","API "+f.profile.api_prefixes[0].split(" ")[0]]);
+  if(f.redirect_blocked)s.push(["dim","redirects out of scope"]);
+  if(f.ports?.length)s.push(["","ports "+f.ports.join(", ")]);
+  if(h.cluster_size>1)s.push(["dim",`same page as ${h.cluster_size-1} other${h.cluster_size>2?"s":""}`]);
+  return s.length?`<span class="sig">${s.map(([c,t])=>`<span class="${c}">${E(t)}</span>`).join("")}</span>`:'<span class="dim">—</span>';
+}
+const proxyErr=h=>h.status>=500&&/^caido$/i.test(h.title||"");
+function hFiltered(){
+  const f=S.hf,q=f.q.toLowerCase(),tr=h=>TIERS.indexOf(tierOf(h));
+  return S.pd.hosts.filter(h=>(!f.live||h.alive||h.flags?.takeover)&&(!f.new||h.is_new)&&(!f.tier||(f.tier==="top"?tr(h)<=1:tierOf(h)===f.tier))&&
+    (!f.st||String(h.status||0)[0]===f.st)&&(!f.tech||h.tech.includes(f.tech))&&
+    (!q||[h.hkey,h.title,h.ip,h.cname,h.webserver,h.reason,h.notes,h.tech.join(" ")].join(" ").toLowerCase().includes(q)))
+   .sort((a,b)=>tr(a)-tr(b)||(b.auto_score||0)-(a.auto_score||0)||a.hkey.localeCompare(b.hkey));
+}
+function vHosts(){
+  const f=S.hf,H=S.pd.hosts,shots=H.filter(h=>h.shot).length;
+  if(!H.length){$("#pbody").innerHTML=`<div class="empty">No recon for ${E(S.pd.program.name)} yet. Ask the main session to "run recon on &lt;apex&gt;", or run <code>bin/full-recon &lt;apex&gt; --program ${E(S.slug)}</code>.</div>`;return}
+  if(!shots)f.view="table";
+  $("#pbody").innerHTML=`<div class="bar"><input type="search" id="hq" placeholder="Search host, title, IP, stack, notes" value="${E(f.q)}">
+    <select id="ht"><option value="">Any priority</option><option value="top" ${f.tier==="top"?"selected":""}>Must-see + High</option>${TIERS.map(t=>`<option value="${t}" ${f.tier===t?"selected":""}>${TL[t]}</option>`).join("")}</select>
+    <select id="hs"><option value="">Any status</option>${["2","3","4","5","0"].map(s=>`<option value="${s}" ${f.st===s?"selected":""}>${s==="0"?"No HTTP":s+"xx"}</option>`).join("")}</select>
+    <label class="chk"><input type="checkbox" id="hn" ${f.new?"checked":""}> New only</label><label class="chk"><input type="checkbox" id="hl" ${f.live?"checked":""}> Live only</label>
+    ${f.tech?`<span class="tag">stack: ${E(f.tech)} <button id="htx" title="Clear">×</button></span>`:""}
+    <span class="sp"></span><span class="mut" id="hcount"></span>
+    ${shots?`<div class="seg" id="hv"><button data-v="table" class="${f.view==="table"?"on":""}">Table</button><button data-v="shots" class="${f.view==="shots"?"on":""}">Screenshots<span class="k">${shots}</span></button></div>`:""}</div>
+   <div id="htable"></div>`;
+  const re=()=>{f.limit=300;hTable()};
+  $("#hq").oninput=e=>{f.q=e.target.value;re()};
+  $("#ht").onchange=e=>{f.tier=e.target.value;re()};$("#hs").onchange=e=>{f.st=e.target.value;re()};
+  $("#hn").onchange=e=>{f.new=e.target.checked;re()};$("#hl").onchange=e=>{f.live=e.target.checked;re()};
+  $("#htx")&&($("#htx").onclick=()=>{f.tech="";vHosts()});
+  $("#hv")&&($("#hv").onclick=e=>{const b=e.target.closest("[data-v]");if(b){f.view=b.dataset.v;vHosts()}});
+  hTable();
+}
+function hTable(){
+  const f=S.hf,L=hFiltered(),shown=L.slice(0,f.limit),H=S.pd.hosts;
+  const must=H.filter(h=>tierOf(h)==="must-see").length,high=H.filter(h=>tierOf(h)==="high").length,nw=H.filter(h=>h.is_new).length;
+  $("#hcount").innerHTML=`${L.length} of ${H.length}${must?` · <a href="#" data-ft="must-see">${must} must-see</a>`:""}${high?` · <a href="#" data-ft="high">${high} high</a>`:""}${nw?` · <a href="#" data-ft="new">${nw} new</a>`:""}`;
+  let html;
+  if(f.view==="shots"){
+    const W=shown.filter(h=>h.shot);
+    html=W.length?`<div class="shots">${W.map(h=>`<div class="sh" data-h="${E(h.hkey)}"><img loading="lazy" src="${E(shotUrl(h))}" alt="">
+      <div class="l">${tierHtml(tierOf(h))}<span class="mono">${E(h.hkey)}</span><span class="${stc(h.status)}">${E(h.status||"")}</span></div><div class="mut" style="font-size:12px">${E(h.title)}</div></div>`).join("")}</div>
+      ${shown.length>W.length?`<p class="dim">${shown.length-W.length} matching hosts have no screenshot.</p>`:""}`:'<div class="empty">No screenshots match.</div>';
+  }else{
+    html=shown.length?`<table><thead><tr><th>Priority</th><th>Host</th><th class="num">HTTP</th><th>Title</th><th>Stack</th><th>Why look</th></tr></thead><tbody>${shown.map(h=>`<tr class="r" data-h="${E(h.hkey)}">
+      <td class="w1">${tierHtml(tierOf(h))}</td><td class="w1 mono">${E(h.hkey)}${h.is_new?'<span class="new">new</span>':""}</td>
+      <td class="num w1"><span class="${stc(h.status)}">${E(h.status||"—")}</span></td><td class="clip" style="width:22%" title="${E(h.title)}">${proxyErr(h)?'<span class="dim">no response</span>':E(h.title)||'<span class="dim">—</span>'}</td>
+      <td class="clip mut" style="width:18%" title="${E(h.tech.join(", "))}">${E(h.tech.slice(0,4).join(", "))||'<span class="dim">—</span>'}</td><td>${signals(h)}</td></tr>`).join("")}</tbody></table>`
+     :`<div class="empty">No hosts match these filters.</div>`;
+  }
+  if(L.length>shown.length)html+=`<p><button id="hmore">Show ${Math.min(300,L.length-shown.length)} more</button></p>`;
+  $("#htable").innerHTML=html;
+  $("#hmore")&&($("#hmore").onclick=()=>{f.limit+=300;hTable()});
+}
+function openHost(k){
+  const h=S.pd.hosts.find(x=>x.hkey===k);if(!h)return;S.dsel=k;
+  const u=safeUrl(h.url),src=shotUrl(h),fl=h.flags||{},t=tierOf(h),pr=fl.profile;
+  openDrawer(`<span class="mono">${E(h.hkey)}</span>`,`
+   ${u?`<div style="margin-bottom:12px"><a href="${E(u)}" target="_blank" rel="noopener noreferrer">${E(u)} ↗</a></div>`:""}
+   ${src?`<a href="${E(src)}" target="_blank"><img src="${E(src)}" alt=""></a>`:""}
+   <div><b>Priority</b> <span class="dim">${h.set_by?`set by ${E(h.set_by)}`:"automatic"}</span></div>
+   <div class="tiers" id="tiers">${TIERS.map(x=>`<button data-tier="${x}" class="${t===x?"on":""}">${TL[x]}</button>`).join("")}</div>
+   <div class="row"><input id="hr" placeholder="Why (shown in the host list)" value="${E(h.reason)}"><input id="hc" placeholder="Bug class" value="${E(h.bugclass)}" style="flex:0 0 150px"><button class="pri" id="hsave">Save</button></div>
+   <h3>Why this score (${h.auto_score??0})</h3><ul class="why">${(h.auto_reasons||[]).map(r=>`<li>${E(r)}</li>`).join("")||"<li>no signals</li>"}</ul>
+   ${fl.wellknown?.length?`<h3>Exposed (content-validated)</h3>${fl.wellknown.map(w=>`<div class="ex"><span class="mono">${E(w.url)}</span><div>${E(w.ev)}</div></div>`).join("")}`:""}
+   ${fl.nuclei?.length?`<h3>Nuclei</h3>${fl.nuclei.map(n=>`<div class="ex"><span class="sev ${E((n.sev||"").toLowerCase())}">${E(n.sev)}</span> <span class="mono">${E(n.id)}</span><div>${E(n.name)}</div></div>`).join("")}`:""}
+   ${pr?`<h3>App profile</h3><div class="kv"><span>Endpoints</span><span>${E(pr.endpoints)} known, ${E(pr.params)} with parameters</span>
+     ${pr.api_prefixes?.length?`<span>API</span><span class="mono">${E(pr.api_prefixes.join(", "))}</span>`:""}
+     <span>JavaScript</span><span>${E(pr.js)} files${pr.sourcemaps?`, ${E(pr.sourcemaps)} source maps (${E(pr.app_sources)} source files)`:""}</span>
+     ${Object.keys(pr.buckets||{}).length?`<span>Param classes</span><span>${E(Object.entries(pr.buckets).map(([k,v])=>`${k} ${v}`).join(", "))}</span>`:""}
+     ${pr.redirects_to?`<span>Redirects to</span><span class="mono">${E(pr.redirects_to)}</span>`:""}
+     ${pr.changed?`<span>Changed</span><span style="color:var(--high)">${E(pr.changed)}</span>`:""}
+     ${pr.status_hits?.length?`<span>401/403/5xx</span><span class="mono">${E(pr.status_hits.join(", "))}</span>`:""}</div>`:""}
+   <h3>Details</h3><div class="kv">
+    <span>Status</span><span><span class="${stc(h.status)}">${E(h.status||"no HTTP")}</span>${fl.location?` → <span class="mono">${E(fl.location)}</span>`:""}</span>
+    <span>Title</span><span>${E(h.title)||"—"}</span><span>Stack</span><span>${E(h.tech.join(", "))||"—"}</span><span>Server</span><span>${E(h.webserver)||"—"}</span>
+    <span>IP</span><span class="mono">${E(h.ip)||"—"}</span><span>CDN</span><span>${E(h.cdn)||"none"}</span>${h.cname?`<span>CNAME</span><span class="mono">${E(h.cname)}</span>`:""}
+    ${fl.ports?.length?`<span>Ports</span><span class="mono">${E(fl.ports.join(", "))}</span>`:""}${fl.login?`<span>Login form</span><span>yes</span>`:""}
+    ${fl.redirect_blocked?`<span>Redirect</span><span>to out-of-scope ${E(fl.redirect_blocked)} (not followed)</span>`:""}
+    ${h.cluster_size>1?`<span>Duplicates</span><span>${h.cluster_size} hosts serve this same page</span>`:""}
+    <span>Apex</span><span class="mono">${E(h.apex)}</span><span>First seen</span><span>${ts(h.first_seen)}</span><span>Last seen</span><span>${ts(h.last_seen)}</span></div>
+   <h3>Notes</h3>${h.notes?`<pre>${E(h.notes)}</pre>`:'<div class="dim">None yet.</div>'}
+   <textarea id="hnote" rows="2" placeholder="Add a note"></textarea><div class="row"><span class="sp"></span><button id="hnb">Add note</button></div>`);
+  let tier=t;
+  $("#tiers").onclick=e=>{const b=e.target.closest("[data-tier]");if(!b)return;tier=b.dataset.tier;$$("#tiers button").forEach(x=>x.classList.toggle("on",x===b));save()};
+  const save=async()=>{await post("priority",{host:h.hkey,tier,reason:$("#hr").value||null,bugclass:$("#hc").value||null,by:"human"});await refreshHost(k)};
+  $("#hsave").onclick=save;
+  $("#hnb").onclick=async()=>{const v=$("#hnote").value.trim();if(!v)return;await post("note",{host:h.hkey,text:v});await refreshHost(k)};
+}
+async function refreshHost(k){S.psig="";await vProgram();openHost(k)}
+
+/* --- intel --- */
+const AK=[["diff","What changed"],["xss_targets","XSS targets"],["rce_targets","RCE targets"],["auth","Behind login"],["intel","Shodan / Censys / urlscan"],["deep","Deep recon"],["profiles","App profiles"],["wellknown","Exposed files"],["takeovers","Takeover candidates"],["nuclei","Nuclei hits"],
+  ["js_src","Source code intel"],["cloud_refs","Cloud references"],["interesting_status","401 / 403 / 5xx"],["js_interesting","Interesting JS endpoints"],
+  ["js_secrets","JS secrets scan"],["san_new","New names from TLS"],["unresolved","Dead names"],["techniques","Known bugs for this stack"],
+  ["params","Parameters"],["buckets","Parameters by bug class"],["summary","Engine summary"]];
+function apexKinds(){const d=S.pd;if(!d.apexes.length)return{};S.intel.apex=d.apexes.some(a=>a.apex===S.intel.apex)?S.intel.apex:d.apexes[0].apex;
+  return d.apexes.find(a=>a.apex===S.intel.apex).artifact_kinds||{}}
+async function vIntel(){
+  const d=S.pd;if(!d.apexes.length){$("#pbody").innerHTML='<div class="empty">Nothing pushed yet.</div>';return}
+  const ak=apexKinds(),have=AK.filter(([k])=>ak[k]>0),none=AK.filter(([k])=>!(ak[k]>0));
+  if(!have.some(([k])=>k===S.intel.kind))S.intel.kind=have[0]?.[0]||"";
+  $("#pbody").innerHTML=`${d.apexes.length>1?`<div class="bar"><select id="ia">${d.apexes.map(a=>`<option ${a.apex===S.intel.apex?"selected":""}>${E(a.apex)}</option>`).join("")}</select></div>`:""}
+   <div class="intel"><div class="ik">${have.map(([k,l])=>`<a href="#" data-kind="${k}" class="${S.intel.kind===k?"on":""}"><span>${l}</span><span class="dim">${ak[k]}</span></a>`).join("")}
+    ${none.length?`<div class="none">No data yet: ${none.map(x=>x[1]).join(", ")}</div>`:""}</div><div id="ibody">${have.length?"Loading…":'<div class="empty">This target has no recon intel yet.</div>'}</div></div>`;
+  $("#ia")&&($("#ia").onchange=e=>{S.intel.apex=e.target.value;S.intel.kind="";vIntel()});
+  if(!S.intel.kind)return;
+  const kind=S.intel.kind;let a;
+  try{a=await apiAny(`/api/p/${encodeURIComponent(S.slug)}/a/${encodeURIComponent(S.intel.apex)}/${kind}`)}catch(e){$("#ibody").innerHTML='<div class="empty">Could not load.</div>';return}
+  if(kind!==S.intel.kind)return;
+  const pre=v=>`<pre>${E(v)}</pre>`,lst=v=>v.length?pre(v.join("\n")):'<div class="dim">—</div>';
+  let h;
+  if(kind==="nuclei")h=`<table><thead><tr><th>Severity</th><th>Template</th><th>Name</th><th>Matched at</th></tr></thead><tbody>${a.map(n=>`<tr><td class="w1"><span class="sev ${E((n.sev||"").toLowerCase())}">${E(n.sev)}</span></td><td class="w1 mono">${E(n.id)}</td><td>${E(n.name)}</td><td class="mono mut">${E(n.at)}</td></tr>`).join("")}</tbody></table>`;
+  else if(kind==="wellknown")h=`<table><thead><tr><th class="num">Points</th><th>What</th><th>URL</th><th>Evidence</th></tr></thead><tbody>${a.slice().sort((x,y)=>(y.points||0)-(x.points||0)).map(w=>`<tr><td class="num w1">${E(w.points)}</td><td class="w1">${E(WK[w.check]||w.check)}</td><td class="w1 mono">${E(w.url)}</td><td class="mut">${E(w.evidence)}</td></tr>`).join("")}</tbody></table>`;
+  else if(kind==="js_src"||kind==="buckets")h=Object.entries(a).filter(([k,v])=>v.length).map(([k,v])=>`<h3>${E(k)} <span class="dim">${v.length}</span></h3>${lst(v)}`).join("")||'<div class="dim">—</div>';
+  else if(typeof a==="string")h=pre(a);
+  else h=lst(a);
+  $("#ibody").innerHTML=h;
+}
+
+/* --- stack --- */
+function bars(list,attr){const mx=list[0]?.[1]||1;
+  return `<table class="bars"><tbody>${list.map(([k,n])=>`<tr class="${attr?"r":""}" ${attr?`data-tech="${E(k)}"`:""}><td class="clip">${E(k)}</td><td class="bw"><div class="bv"><i style="width:${(n/mx*100).toFixed(1)}%"></i></div></td><td class="num w1 mut">${n}</td></tr>`).join("")}</tbody></table>`}
+function vStack(){
+  const d=S.pd,H=d.hosts.filter(h=>h.alive);
+  const agg=fn=>{const m={};for(const h of H){const v=fn(h);if(v)m[v]=(m[v]||0)+1}return Object.entries(m).sort((a,b)=>b[1]-a[1])};
+  const ws=agg(h=>h.webserver),cdn=agg(h=>h.cdn),st=agg(h=>h.status?String(h.status):"");
+  $("#pbody").innerHTML=`<div class="cols" style="margin-top:16px"><div><h2 style="margin-top:0">Technologies <span class="c">click one to list its hosts</span></h2>${d.stack.length?bars(d.stack,true):'<div class="dim">No data.</div>'}</div>
+   <div><h2 style="margin-top:0">Web servers</h2>${ws.length?bars(ws.slice(0,15)):'<div class="dim">No data.</div>'}
+    <h2>CDN / WAF</h2>${cdn.length?bars(cdn.slice(0,12)):'<div class="dim">None detected — origins are exposed directly.</div>'}
+    <h2>Status codes</h2>${bars(st.slice(0,15))}</div></div>`;
+}
+
+/* --- coverage --- */
+function vCoverage(){
+  const d=S.pd,K=Object.keys(d.steps),G={done:"✓",skipped:"–",running:"…",blocked:"!"};
+  $("#pbody").innerHTML=`<p class="mut" style="margin-top:16px">Which methodology steps the recon agent has reported for each target. Empty = never reported.</p>
+   <table class="cv"><thead><tr><th>Target</th>${K.map(k=>`<th title="${E(d.steps[k])}">${k}</th>`).join("")}<th>Engine</th></tr></thead><tbody>
+   ${d.apexes.map(a=>`<tr><td class="mono">${E(a.apex)}</td>${K.map(k=>{const s=a.steps[k];return `<td title="${E(d.steps[k])}${s?": "+E(s.state)+(s.note?" — "+E(s.note):""):": not reported"}"><span class="cs ${s?E(s.state):"none"}">${s?G[s.state]||"?":"·"}</span></td>`}).join("")}
+    <td class="mut">${E(a.state)}${a.phase?" · "+E(a.phase):""}</td></tr>`).join("")}</tbody></table>
+   <div class="legend">${K.map(k=>`<div><b>${k}</b>${E(d.steps[k])}</div>`).join("")}</div>
+   ${(()=>{const N=d.apexes.flatMap(a=>Object.entries(a.steps).filter(([k,s])=>s.note).map(([k,s])=>({a:a.apex,k,s})));
+     return N.length?`<h2>Step notes</h2><table><tbody>${N.map(n=>`<tr><td class="w1 mono">${E(n.a)}</td><td class="w1"><b>${E(n.k)}</b> <span class="cs ${E(n.s.state)}">${E(n.s.state)}</span></td><td class="mut">${E(n.s.note)}</td><td class="num w1 dim">${ago(n.s.ts)}</td></tr>`).join("")}</tbody></table>`:""})()}`;
+}
+
+/* --- activity --- */
+function vPActivity(){
+  const A=S.act.filter(r=>r.program===S.slug).slice(0,300),ev=S.pd.events;
+  $("#pbody").innerHTML=`<h2>Agent actions <span class="c">${A.length}</span></h2><div class="log">${A.map(logRow).join("")||'<div class="empty">No agent activity on this program yet.</div>'}</div>
+   <h2>Recon events <span class="c">${ev.length}</span></h2>${ev.length?`<table><tbody>${ev.map(e=>`<tr><td class="w1 mut">${ts(e.ts)}</td><td class="w1">${E(e.kind)}</td><td class="w1 mono mut">${E(e.apex)}</td><td>${E(e.msg)}</td></tr>`).join("")}</tbody></table>`:'<div class="empty">None.</div>'}`;
+  $$("#pbody .lr").forEach(r=>r.onclick=()=>openActivity(+r.dataset.i));
+}
+
+route();tick();
+setInterval(()=>{const a=document.activeElement;if(document.body.classList.contains("dopen")&&a&&["INPUT","TEXTAREA"].includes(a.tagName))return;tick()},2000);
+</script></body></html>

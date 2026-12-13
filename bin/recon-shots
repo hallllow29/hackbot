@@ -1,0 +1,149 @@
+#!/usr/bin/env node
+/* recon-shots <apex> [--max 400] [--force] [--in urls.txt]
+ *
+ * Screenshots every live web host of a recon run, for the C2 dashboard (bin/c2).
+ *   input : findings/recon/<apex>/live.txt (or http.jsonl, or legacy findings/recon/<apex>.jsonl)
+ *   output: findings/recon/<apex>/shots/<host>.jpg + shots/index.jsonl
+ *           {url, final_url, status, title, shot, login, forms, server, ts, error}
+ *
+ * Safety (same rules as every hackbot tool):
+ *   - headless Chrome goes through Caido ($CAIDO_PROXY); refuses to run without it
+ *   - every request's host is checked with bin/scope-check: a DENIED host under the target apex is
+ *     ABORTED (redirects to out-of-scope siblings included); $HACKBOT_BB_HEADER is added only to
+ *     in-scope requests; third-party assets (CDNs, fonts) load normally without the header
+ *   - one page at a time, at most $HACKBOT_RPS page loads per second (default 1); service workers,
+ *     downloads and popups blocked; dialogs dismissed; nothing is clicked or submitted
+ */
+"use strict";
+const fs = require("fs"), path = require("path"), { execFileSync } = require("child_process");
+const HERE = path.dirname(path.dirname(path.resolve(__filename)));
+const SCOPE = path.join(HERE, "bin", "scope-check");
+
+function loadPlaywright() {
+  const c = [process.env.HACKBOT_PLAYWRIGHT].filter(Boolean), npx = path.join(process.env.HOME || "", ".npm/_npx");
+  try { for (const d of fs.readdirSync(npx)) { const p = path.join(npx, d, "node_modules/playwright"); if (fs.existsSync(p)) c.push(p); } } catch (e) {}
+  c.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  for (const x of c) { try { return require(x); } catch (e) {} }
+  try { return require("playwright"); } catch (e) {
+    console.error("recon-shots: playwright not found — run: npx -y playwright@latest install chromium  (or set HACKBOT_PLAYWRIGHT)"); process.exit(3);
+  }
+}
+
+const argv = process.argv.slice(2);
+const opt = (n, d) => { const i = argv.indexOf(n); if (i < 0) return d; const v = argv[i + 1]; argv.splice(i, 2); return v; };
+const flag = n => { const i = argv.indexOf(n); if (i < 0) return false; argv.splice(i, 1); return true; };
+if (!argv.length || argv[0] === "-h" || argv[0] === "--help") { console.log(fs.readFileSync(__filename, "utf8").split("*/")[0]); process.exit(0); }
+const MAX = parseInt(opt("--max", "400"), 10), FORCE = flag("--force"), IN = opt("--in", "");
+const apex = argv[0].toLowerCase();
+const D = path.join(HERE, "findings", "recon", apex), OUT = path.join(D, "shots");
+const PROXY = process.env.CAIDO_PROXY;
+if (!PROXY) { console.error("recon-shots: CAIDO_PROXY is not set — target traffic never bypasses the proxy"); process.exit(3); }
+const RPS = Math.max(0.1, Math.min(parseFloat(process.env.HACKBOT_RPS || "1"), 2));
+const BB = process.env.HACKBOT_BB_HEADER || "";
+const [BBK, ...BBV] = BB.split(":");
+
+// ---------- targets
+let urls = [];
+const lines = f => fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").map(s => s.trim()).filter(Boolean) : [];
+if (IN) urls = lines(IN);
+else if (fs.existsSync(path.join(D, "live.txt"))) urls = lines(path.join(D, "live.txt"));
+else {
+  const j = fs.existsSync(path.join(D, "http.jsonl")) ? path.join(D, "http.jsonl") : path.join(HERE, "findings", "recon", apex + ".jsonl");
+  for (const l of lines(j)) { try { const r = JSON.parse(l); if (r.url) urls.push(r.url); } catch (e) {} }
+}
+urls = [...new Set(urls.filter(u => /^https?:\/\//i.test(u)))];
+if (!urls.length) { console.error(`recon-shots: no live URLs for ${apex}`); process.exit(1); }
+
+// ---------- scope cache
+const scope = new Map();
+function allowed(host) {
+  host = (host || "").toLowerCase();
+  if (!scope.has(host)) {
+    let ok = false;
+    try { execFileSync(SCOPE, [host], { stdio: "ignore", timeout: 5000 }); ok = true; } catch (e) { ok = false; }
+    scope.set(host, ok);
+  }
+  return scope.get(host);
+}
+const underApex = h => h === apex || h.endsWith("." + apex);
+
+fs.mkdirSync(OUT, { recursive: true });
+const idxF = path.join(OUT, "index.jsonl");
+const done = new Set();
+if (!FORCE) for (const l of lines(idxF)) { try { const r = JSON.parse(l); if (r.shot) done.add(r.url); } catch (e) {} }
+const todo = urls.filter(u => !done.has(u) && allowed(new URL(u).hostname)).slice(0, MAX);
+const denied = urls.filter(u => !allowed(new URL(u).hostname)).length;
+console.error(`[recon-shots] ${apex}: ${urls.length} live URLs, ${done.size} already shot, ${denied} denied by scope, shooting ${todo.length} via ${PROXY} at <= ${RPS}/s`);
+
+// no Chrome background traffic (component updates, autofill, safe-browsing pings) through the hunter's proxy
+const CHROME_ARGS = ["--disable-background-networking", "--disable-component-update", "--no-pings", "--disable-sync",
+  "--disable-domain-reliability", "--disable-client-side-phishing-detection", "--disable-default-apps", "--metrics-recording-only",
+  "--disable-features=AutofillServerCommunication,OptimizationHints,MediaRouter,Translate,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater"];
+// Chrome's own Google traffic (time sync, error-page suggestions) goes direct, not into the Caido history
+const BYPASS = ["*.google.com", "*.gstatic.com", "*.googleapis.com", "clients*.google.com"].filter(b => !apex.match(/(^|\.)(google|gstatic|googleapis)\.com$/)).join(",");
+const safe = u => { const x = new URL(u); return (x.hostname + (x.port ? "_" + x.port : "") + (x.protocol === "http:" ? "_http" : "")).replace(/[^a-z0-9._-]/gi, "_"); };
+
+(async () => {
+  const { chromium } = loadPlaywright();
+  const browser = await chromium.launch({ channel: process.env.HACKBOT_CHROME_CHANNEL || "chrome", headless: true, args: CHROME_ARGS,
+    proxy: { server: "http://" + PROXY.replace(/^https?:\/\//, ""), bypass: BYPASS } }).catch(async () =>
+    chromium.launch({ headless: true, args: CHROME_ARGS, proxy: { server: "http://" + PROXY.replace(/^https?:\/\//, ""), bypass: BYPASS } }));
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 800 },
+    serviceWorkers: "block", acceptDownloads: false, javaScriptEnabled: true });
+  let blocked = 0;
+  const redirBlocked = new Map();
+  await ctx.route("**/*", async route => {
+    const req = route.request(); let h = "";
+    if (!/^https?:/.test(req.url())) return route.continue();
+    try { h = new URL(req.url()).hostname.toLowerCase(); } catch (e) { return route.continue(); }
+    if (!allowed(h)) {
+      if (underApex(h)) { blocked++; return route.abort("blockedbyclient"); }   // out-of-scope sibling: never touch
+      return route.continue();                                                    // third-party asset
+    }
+    // in scope: fetch ourselves WITHOUT following redirects, so a 3xx to an out-of-scope host is never followed
+    const headers = BBK && BBV.length ? { ...req.headers(), [BBK.trim().toLowerCase()]: BBV.join(":").trim() } : req.headers();
+    let resp;
+    try { resp = await route.fetch({ headers, maxRedirects: 0, timeout: 20000 }); }
+    catch (e) { return route.abort("failed").catch(() => {}); }
+    const st = resp.status(), loc = resp.headers()["location"];
+    if (st >= 300 && st < 400 && loc) {
+      let nh = ""; try { nh = new URL(loc, req.url()).hostname.toLowerCase(); } catch (e) {}
+      if (nh && !allowed(nh) && underApex(nh)) {
+        blocked++; redirBlocked.set(req.url(), loc);
+        const esc = x => String(x).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+        return route.fulfill({ status: 200, contentType: "text/html",
+          body: `<title>[blocked redirect] ${esc(loc)}</title><body style="font:20px sans-serif;padding:40px;background:#300;color:#fcc">` +
+                `<h1>hackbot: redirect blocked</h1><p>${esc(req.url())} &rarr; ${esc(loc)}</p><p>target is OUT OF SCOPE (scope.yaml) — not followed.</p>` });
+      }
+    }
+    return route.fulfill({ response: resp });
+  });
+  const page = await ctx.newPage();
+  ctx.on("page", p => { if (p !== page) p.close().catch(() => {}); });       // no popups
+  page.on("dialog", d => d.dismiss().catch(() => {}));
+  const gap = 1000 / RPS; let n = 0;
+  for (const u of todo) {
+    const t0 = Date.now(), rec = { url: u, ts: new Date().toISOString() };
+    try {
+      const resp = await page.goto(u, { waitUntil: "domcontentloaded", timeout: 20000 });
+      await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+      rec.status = resp ? resp.status() : 0; rec.final_url = page.url();
+      for (const [from, to] of redirBlocked) if (from === u || from === rec.final_url) { rec.redirect_blocked = to; rec.status = 302; }
+      rec.server = resp ? (resp.headers()["server"] || "") : "";
+      Object.assign(rec, await page.evaluate(() => ({
+        title: (document.title || "").slice(0, 300),
+        login: !!document.querySelector("input[type=password]"),
+        forms: document.forms.length,
+      })).catch(() => ({})));
+      const f = safe(u) + ".jpg";
+      await page.screenshot({ path: path.join(OUT, f), type: "jpeg", quality: 55, timeout: 10000 });
+      rec.shot = "shots/" + f;
+    } catch (e) { rec.error = String(e.message || e).split("\n")[0].slice(0, 200); }
+    fs.appendFileSync(idxF, JSON.stringify(rec) + "\n");
+    n++; if (n % 10 === 0) console.error(`[recon-shots] ${n}/${todo.length}`);
+    const wait = gap - (Date.now() - t0); if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    await page.goto("about:blank").catch(() => {});
+  }
+  await browser.close();
+  console.error(`[recon-shots] done: ${n} pages, ${blocked} out-of-scope requests blocked -> ${path.relative(HERE, OUT)}/`);
+})().catch(e => { console.error("recon-shots:", e.message); process.exit(1); });

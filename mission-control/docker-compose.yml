@@ -1,0 +1,35 @@
+# bin/mission-control up   (wraps: docker compose -f mission-control/docker-compose.yml up -d --build)
+name: hackbot
+services:
+  mission-control:
+    build: .
+    image: hackbot/mission-control:latest
+    container_name: hackbot-mission-control
+    restart: always                                  # podman-restart.service / dockerd bring it back after reboot
+    init: true                                       # tiny init as PID 1: signals forwarded, no zombie, clean stop
+    stop_grace_period: 5s
+    user: "${HB_UID:-1000}:${HB_GID:-1000}"          # set by bin/mission-control: 0 under rootless Docker (= you), else your uid
+    ports:
+      - "127.0.0.1:${HACKBOT_C2_PORT:-5000}:5000"    # localhost only — never exposed to the LAN
+    environment:
+      HACKBOT_C2_BIND: "0.0.0.0"                     # inside the container; the port is published on 127.0.0.1 only
+    volumes:
+      - ../bin:/hackbot/bin:ro
+      - ../scope.yaml:/hackbot/scope.yaml:ro
+      - ../scopes:/hackbot/scopes:ro                 # one file per program -> the program list
+      - ../.claude/agents:/hackbot/.claude/agents:ro         # agent roster (definitions)
+      - ../.claude/agent-data:/hackbot/.claude/agent-data:ro # their knowledge libraries
+      - ../.claude/skills:/hackbot/.claude/skills:ro         # skill descriptions
+      - ../findings:/hackbot/findings:ro             # KB, candidates, reports, recon, screenshots: read-only
+      - ../knowledge/reports:/hackbot/knowledge/reports:ro   # report library (bin/reports): read-only
+      - ../findings/c2:/hackbot/findings/c2:rw       # the only writable path: mission-control DB + token + spool
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:5000/api/health',timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3

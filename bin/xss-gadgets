@@ -202,6 +202,12 @@ def build():
 
     for f in sorted(glob.glob(os.path.join(SRC, "patt", "**", "*.md"), recursive=True)):
         idx["patt_files"].append(os.path.relpath(f, ROOT))
+    # extra text corpora searched line-by-line (`xss-gadgets search`): H5SC browser quirks, terjanq tiny payloads
+    for src in ("h5sc", "tiny-xss"):
+        for ext in ("md", "js", "mjs", "json", "txt", "html"):
+            for f in sorted(glob.glob(os.path.join(SRC, src, "**", "*." + ext), recursive=True)):
+                if "/node_modules/" not in f and "/.git/" not in f and os.path.getsize(f) < 3_000_000:
+                    idx["patt_files"].append(os.path.relpath(f, ROOT))
 
     os.makedirs(CORPUS, exist_ok=True)
     with open(INDEX, "w") as fh:
@@ -440,7 +446,7 @@ def q_search(a, j):
             if rx.search(line):
                 rows.append({"set": "patt", "file": f, "line": n, "text": line.rstrip()[:300]})
     def fmt(r):
-        if r["set"] == "patt": return f"[patt] {r['file'].split('src/patt/')[-1]}:{r['line']}: {r['text']}"
+        if r["set"] == "patt": return f"[{r['file'].split('/src/')[-1].split('/')[0]}] {r['file'].split('/src/')[-1]}:{r['line']}: {r['text']}"
         body = r.get("code") or r.get("vector") or r.get("payload") or r.get("summary") or ""
         name = r.get("event") or r.get("desc") or r.get("lib") or r.get("framework") or r.get("title") or r.get("domain") or ""
         return f"[{r['set']}] {name}\n    {str(body)[:400]}"

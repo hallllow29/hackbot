@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""recon-profile <apex> [--top 40]
+
+One "app card" per live web service, joining every recon output (offline — reads files only):
+  fingerprint (status/title/stack/server/CDN/IP), screenshot signals (login form, blocked redirect),
+  where it redirects (SSO provider), well-known hits, endpoints known for this origin (crawl + history + JS +
+  recovered source) and their API prefixes, params and gf-buckets, JS bundles + recovered source maps,
+  routes, nuclei hits, 401/403/5xx endpoints, cloud refs, NEW/CHANGED since last run.
+Writes findings/recon/<apex>/profiles.jsonl (pushed to the C2 — shown in the host panel) and profiles.md
+(the top apps, ready to read before choosing what to attack). Use it to write attack hypotheses.
+"""
+import collections, json, os, re, sys, urllib.parse
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUCKETS = ("ssrf", "redirect", "idor", "lfi", "sqli", "xss", "ssti", "debug")
+
+
+def lines(p):
+    try: return [l.rstrip("\n") for l in open(p, errors="replace") if l.strip()]
+    except OSError: return []
+
+
+def jl(p):
+    out = []
+    for l in lines(p):
+        try: out.append(json.loads(l))
+        except ValueError: pass
+    return out
+
+
+def origin(u):
+    s = urllib.parse.urlsplit(u if "://" in u else "https://" + u)
+    if not s.hostname: return ""
+    port = f":{s.port}" if s.port and s.port not in (80, 443) else ""
+    return f"{s.scheme}://{s.hostname}{port}"
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    top = int(a[a.index("--top") + 1]) if "--top" in a else 40
+    apex = a[0].lower(); D = os.path.join(HERE, "findings", "recon", apex)
+    http = jl(f"{D}/http.jsonl") or jl(os.path.join(HERE, "findings", "recon", apex + ".jsonl"))
+    if not http: sys.exit(f"recon-profile: no http.jsonl for {apex}")
+    P = {}
+    for r in http:
+        o = origin(r.get("url", ""))
+        if not o: continue
+        loc = r.get("location") or ""
+        P[o] = {"origin": o, "host": urllib.parse.urlsplit(o).hostname, "status": r.get("status_code"), "title": (r.get("title") or "")[:160],
+                "tech": r.get("tech") or [], "server": r.get("webserver") or "", "cdn": r.get("cdn_name") or ("yes" if r.get("cdn") else ""),
+                "ip": (r.get("a") or [r.get("host_ip")])[0] if (r.get("a") or r.get("host_ip")) else "",
+                "redirects_to": urllib.parse.urlsplit(loc).hostname if loc.startswith("http") and urllib.parse.urlsplit(loc).hostname != urllib.parse.urlsplit(o).hostname else "",
+                "endpoints": 0, "api_prefixes": [], "params": 0, "buckets": {}, "js": 0, "sourcemaps": 0, "app_sources": 0,
+                "wellknown": [], "nuclei": [], "status_hits": [], "routes": 0, "login": False, "new": False, "changed": ""}
+    by = lambda u: P.get(origin(u))
+    for s in jl(f"{D}/shots/index.jsonl"):
+        p = by(s.get("url", ""))
+        if p:
+            p["login"] = bool(s.get("login")); p["forms"] = s.get("forms") or 0
+            if s.get("redirect_blocked"): p["redirect_blocked"] = s["redirect_blocked"]
+    eps = collections.defaultdict(set)
+    for u in lines(f"{D}/urls.txt") + lines(f"{D}/raw/js.ep.abs"):
+        o = origin(u)
+        if o in P: eps[o].add(u.split("#")[0])
+    for o, us in eps.items():
+        p = P[o]; p["endpoints"] = len(us)
+        pre = collections.Counter()
+        for u in us:
+            m = re.match(r"^https?://[^/]+(/(?:api|rest|graphql|gql|v\d+|internal|admin|service|svc|backend)(?:/v\d+)?)", u, re.I)
+            if m: pre[m.group(1).lower()] += 1
+            if "?" in u: p["params"] += 1
+        p["api_prefixes"] = [f"{k} ({n})" for k, n in pre.most_common(6)]
+    for b in BUCKETS:
+        for u in lines(f"{D}/buckets/{b}.txt"):
+            p = by(u)
+            if p: p["buckets"][b] = p["buckets"].get(b, 0) + 1
+    for l in lines(f"{D}/js/index.tsv"):
+        p = by(l.partition("\t")[2])
+        if p: p["js"] += 1
+    for m in jl(f"{D}/sourcemaps.jsonl"):
+        p = by(m.get("js", ""))
+        if p: p["sourcemaps"] += 1; p["app_sources"] += m.get("app_sources", 0)
+    for w in jl(f"{D}/wellknown.jsonl"):
+        p = by(w.get("url", ""))
+        if p: p["wellknown"].append(f"{w['check']}: {w['evidence'][:140]}")
+    for n in jl(f"{D}/nuclei.jsonl"):
+        p = by(n.get("matched-at") or n.get("host") or "")
+        if p: p["nuclei"].append(f"{(n.get('info') or {}).get('severity', '?')} {n.get('template-id')}")
+    for l in lines(f"{D}/interesting.status.txt"):
+        parts = l.split()
+        if len(parts) >= 2:
+            p = by(parts[1])
+            if p and len(p["status_hits"]) < 15: p["status_hits"].append(f"{parts[0]} {urllib.parse.urlsplit(parts[1]).path or '/'}")
+    try:
+        d = json.load(open(f"{D}/diff.json"))
+        for u in d.get("live", {}).get("new", []):
+            if by(u): by(u)["new"] = True
+        for c in d.get("changed", []):
+            if by(c["url"]): by(c["url"])["changed"] = f"{c['was']} → {c['now']}"
+    except (OSError, ValueError): pass
+    routes = lines(f"{D}/js.src.routes.txt")
+    for p in P.values():
+        if p["sourcemaps"]: p["routes"] = len(routes)
+    def score(p):
+        s = 3 * len(p["wellknown"]) + 2 * len(p["nuclei"]) + (4 if p["new"] else 0) + (2 if p["changed"] else 0)
+        s += 3 if p["sourcemaps"] else 0; s += min(4, len(p["api_prefixes"])); s += 2 if p["login"] else 0
+        s += min(3, sum(p["buckets"].values()) // 3) + min(2, len(p["status_hits"]) // 3)
+        s -= 3 if p["cdn"] and not p["endpoints"] else 0
+        return s
+    rows = sorted(P.values(), key=lambda p: -score(p))
+    with open(f"{D}/profiles.jsonl", "w") as f:
+        for p in rows: p["profile_score"] = score(p); f.write(json.dumps(p) + "\n")
+    L = [f"# App profiles — {apex}", f"{len(rows)} live web services; top {min(top, len(rows))} by recon signal.", ""]
+    for p in rows[:top]:
+        flags = " ".join(x for x in ["**NEW**" if p["new"] else "", "**CHANGED**" if p["changed"] else "", "login" if p["login"] else "",
+                                     f"{p['sourcemaps']} source maps" if p["sourcemaps"] else ""] if x)
+        L.append(f"## {p['origin']}  — {p['status']} {p['title']}  {flags}")
+        L.append(f"- stack: {', '.join(p['tech']) or '?'} · server {p['server'] or '?'} · CDN {p['cdn'] or 'none'} · IP {p['ip'] or '?'}"
+                 + (f" · redirects to **{p['redirects_to']}**" if p["redirects_to"] else ""))
+        L.append(f"- surface: {p['endpoints']} endpoints ({p['params']} with params), {p['js']} JS files"
+                 + (f", API {', '.join(p['api_prefixes'])}" if p["api_prefixes"] else "")
+                 + (f", buckets {', '.join(f'{k}:{v}' for k, v in p['buckets'].items())}" if p["buckets"] else ""))
+        for k, t in (("wellknown", "exposed"), ("nuclei", "nuclei"), ("status_hits", "401/403/5xx")):
+            if p[k]: L.append(f"- {t}: " + "; ".join(p[k][:8]))
+        if p["changed"]: L.append(f"- changed: {p['changed']}")
+        L.append("- hypotheses: _(agent: 1–3 concrete attack ideas for this app)_"); L.append("")
+    open(f"{D}/profiles.md", "w").write("\n".join(L) + "\n")
+    print(f"[recon-profile] {apex}: {len(rows)} app profiles -> {os.path.relpath(D, HERE)}/profiles.md", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

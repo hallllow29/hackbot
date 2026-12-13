@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""recon-intel <apex> [--max-ips 1500] [--favicons 6] [--no-internetdb] [--no-shodan] [--no-censys] [--no-urlscan]
+
+Passive internet-scan intel (full-recon phase 16, after HTTP probing). Talks ONLY to Shodan / Censys / urlscan —
+never to the target — so it needs no proxy and sends no traffic to the program.
+
+  internetdb  Shodan InternetDB (free, no key) for every non-CDN IP from DNS: open ports, hostnames, CPEs, known
+              CVEs and tags. Ports WITHOUT a port scan — e.g. 9200/6379/27017/5601/8080 on an in-scope host.
+  shodan      (SHODAN_API_KEY; search filters need a paid/membership key) hostname:<apex>,
+              ssl.cert.subject.cn:<apex>, and http.favicon.hash:<h> for the app's own favicons (from httpx).
+              IPs that serve the apex certificate/favicon but are NOT in our DNS results = ORIGIN candidates
+              behind the CDN. Each query costs 1 Shodan query credit; capped.
+  censys      via `uncover -e censys` when installed and keyed (CENSYS_API_TOKEN / CENSYS_API_ID+SECRET).
+  urlscan     urlscan.io search (URLSCAN_API_KEY optional): hostnames + URLs people scanned. URLs with
+              token/reset/invite/signature/key params are flagged as possible third-party leaks (never use them).
+
+Output: findings/recon/<apex>/intel.jsonl, intel.md, intel.hosts.txt (new in-scope names -> next run's DNS),
+        intel.origins.txt (origin-IP candidates), intel.ports.txt (host/IP:port from InternetDB, non-web ports first).
+"""
+import json, os, re, subprocess, sys, time, urllib.parse, urllib.request, shutil
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WEB = {80, 443, 8080, 8443, 8000, 8888, 3000, 5000, 9000}
+JUICY = {21: "ftp", 22: "ssh", 23: "telnet", 445: "smb", 1433: "mssql", 1521: "oracle", 2375: "docker api", 2379: "etcd",
+         3306: "mysql", 3389: "rdp", 4848: "glassfish", 5432: "postgres", 5601: "kibana", 5900: "vnc", 5984: "couchdb",
+         6379: "redis", 6443: "kubernetes api", 7001: "weblogic", 8009: "ajp", 8161: "activemq", 8500: "consul",
+         8983: "solr", 9000: "sonarqube/php-fpm/minio", 9090: "prometheus/cockpit", 9200: "elasticsearch", 9300: "elasticsearch",
+         10250: "kubelet", 11211: "memcached", 15672: "rabbitmq", 27017: "mongodb", 50070: "hadoop"}
+SENS = re.compile(r"(?i)[?&#](token|access_token|id_token|code|reset|invite|invitation|signature|sig|x-amz-signature|key|apikey|api_key|auth|session|sid|password|otp|magic)=")
+
+
+def log(m): print(f"[recon-intel] {m}", file=sys.stderr)
+
+
+def jl(p):
+    out = []
+    if os.path.exists(p):
+        for l in open(p, errors="replace"):
+            try: out.append(json.loads(l))
+            except ValueError: pass
+    return out
+
+
+def fetch(url, headers=None, timeout=25, pause=0.0):
+    if pause: time.sleep(pause)
+    req = urllib.request.Request(url, headers={"User-Agent": "hackbot-recon", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r: return r.status, json.loads(r.read(20_000_000) or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except Exception:
+        return 0, None
+
+
+def scope_ok(hosts):
+    hosts = sorted({h.lower().rstrip(".") for h in hosts if h and re.fullmatch(r"[a-z0-9_.*-]+", h.lower())})
+    if not hosts: return set()
+    r = subprocess.run([os.path.join(HERE, "bin", "scope-check"), "-"], input="\n".join(hosts), capture_output=True, text=True)
+    return {l.split()[1] for l in r.stdout.splitlines() if l.startswith("ALLOW")}
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    def opt(n, d):
+        if n in a: i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
+        return d
+    max_ips, nfav = int(opt("--max-ips", "1500")), int(opt("--favicons", "6"))
+    apex = [x for x in a if not x.startswith("--")][0].lower()
+    D = os.path.join(HERE, "findings", "recon", apex)
+    if not os.path.isdir(D): sys.exit(f"recon-intel: no findings/recon/{apex} — run full-recon first")
+    items, used, skipped = [], [], []
+    http = jl(os.path.join(D, "http.jsonl"))
+    dnsj = jl(os.path.join(D, "dns.jsonl"))
+    known_hosts = {r.get("host") for r in dnsj} | {urllib.parse.urlsplit(r.get("url", "")).hostname for r in http}
+    cdn_ips = {r.get("host_ip") or r.get("ip") for r in http if r.get("cdn") or r.get("cdn_name")} | \
+              {ip for r in http if r.get("cdn") for ip in (r.get("a") or [])}
+    ip_hosts = {}
+    for r in dnsj:
+        for ip in r.get("a") or []: ip_hosts.setdefault(ip, set()).add(r.get("host"))
+    our_ips = set(ip_hosts)
+    new_names, origins, ports = set(), {}, []
+
+    # ---------------- InternetDB (free)
+    if "--no-internetdb" not in a:
+        import ipaddress
+        def public(ip):
+            try: return ipaddress.ip_address(ip).is_global
+            except ValueError: return False
+        ips = [ip for ip in sorted(our_ips) if ip not in cdn_ips and public(ip)][:max_ips]
+        n = 0
+        for ip in ips:
+            st, d = fetch(f"https://internetdb.shodan.io/{ip}", pause=0.25)
+            if st == 429: log("internetdb: rate limited, backing off 30s"); time.sleep(30); st, d = fetch(f"https://internetdb.shodan.io/{ip}")
+            if st != 200 or not d: continue
+            n += 1
+            hs = sorted(ip_hosts.get(ip, []))
+            for p in d.get("ports") or []:
+                ports.append((0 if p in JUICY else 1 if p not in WEB else 2, f"{hs[0] if hs else ip}:{p}", ip, p))
+            new_names |= set(d.get("hostnames") or [])
+            if d.get("ports") or d.get("vulns"):
+                items.append({"kind": "internetdb", "ip": ip, "hosts": hs, "ports": d.get("ports"), "vulns": (d.get("vulns") or [])[:30],
+                              "tags": d.get("tags"), "cpes": (d.get("cpes") or [])[:15]})
+        used.append(f"Shodan InternetDB ({n}/{len(ips)} non-CDN IPs known)")
+    # ---------------- Shodan search
+    key = os.environ.get("SHODAN_API_KEY", "")
+    if key and "--no-shodan" not in a:
+        favs = {}
+        for r in http:
+            h = r.get("favicon") or r.get("favicon_mmh3")
+            if h and str(h) not in ("0", "-1"): favs[str(h)] = favs.get(str(h), 0) + 1
+        queries = [f"hostname:{apex}", f"ssl.cert.subject.cn:{apex}"] + [f"http.favicon.hash:{h}" for h, _ in sorted(favs.items(), key=lambda x: x[1])[:nfav]]
+        for q in queries:
+            st, d = fetch("https://api.shodan.io/shodan/host/search?" + urllib.parse.urlencode({"key": key, "query": q, "minify": "true"}), pause=1.1)
+            if st in (401, 402, 403):
+                skipped.append(f"Shodan search (HTTP {st}: key invalid, no query credits, or plan without search filters — InternetDB still ran)"); break
+            if st != 200 or not d: continue
+            for m in d.get("matches") or []:
+                ip, hn = m.get("ip_str"), m.get("hostnames") or []
+                new_names |= set(hn)
+                if ip and ip not in our_ips and ip not in cdn_ips:
+                    origins.setdefault(ip, set()).add(f"{q} port {m.get('port')} {m.get('org') or ''}".strip())
+                items.append({"kind": "shodan", "query": q, "ip": ip, "port": m.get("port"), "hostnames": hn[:8], "org": m.get("org"),
+                              "title": ((m.get("http") or {}).get("title") or "")[:120]})
+        used.append(f"Shodan search ({len(queries)} queries)")
+    elif "--no-shodan" not in a:
+        skipped.append("Shodan search (no SHODAN_API_KEY)")
+    # ---------------- Censys via uncover
+    unc = shutil.which("uncover") or (os.path.expanduser("~/go/bin/uncover") if os.path.exists(os.path.expanduser("~/go/bin/uncover")) else None)
+    if "--no-censys" not in a:
+        if unc and (os.environ.get("CENSYS_API_TOKEN") or os.environ.get("CENSYS_API_ID")):
+            out = ""
+            try: out = subprocess.run([unc, "-q", apex, "-e", "censys", "-silent", "-l", "300"], capture_output=True, text=True, timeout=300).stdout
+            except Exception: pass
+            for l in out.split():
+                ip = l.rsplit(":", 1)[0]
+                if ip and ip not in our_ips and ip not in cdn_ips: origins.setdefault(ip, set()).add("censys: " + apex)
+                items.append({"kind": "censys", "hit": l})
+            used.append("Censys (uncover)")
+        else:
+            skipped.append("Censys (" + ("install uncover: bin/install-recon-tools" if not unc else "no CENSYS_API_TOKEN / CENSYS_API_ID") + ")")
+    # ---------------- urlscan
+    if "--no-urlscan" not in a:
+        hk = {"API-Key": os.environ["URLSCAN_API_KEY"]} if os.environ.get("URLSCAN_API_KEY") else {}
+        after, n, leaks = None, 0, 0
+        for _ in range(3 if hk else 1):
+            q = {"q": f"domain:{apex}", "size": "1000" if hk else "100"}
+            if after: q["search_after"] = after
+            st, d = fetch("https://urlscan.io/api/v1/search/?" + urllib.parse.urlencode(q), headers=hk, pause=1.0)
+            if st != 200 or not d: break
+            res = d.get("results") or []
+            for r in res:
+                pg, tk = r.get("page") or {}, r.get("task") or {}
+                for h in (pg.get("domain"), urllib.parse.urlsplit(tk.get("url", "")).hostname):
+                    if h: new_names.add(h)
+                for u in {tk.get("url"), pg.get("url")} - {None}:
+                    if SENS.search(u):
+                        leaks += 1
+                        # store the URL with parameter VALUES masked — the leak is the pattern, never the secret
+                        masked = re.sub(r"(?i)([?&#][\w-]+=)[^&#]+", r"\1…", u)
+                        items.append({"kind": "urlscan-sensitive", "url": masked, "date": tk.get("time", "")[:10], "result": r.get("result")})
+            n += len(res)
+            if not d.get("has_more") or not res: break
+            after = ",".join(str(x) for x in res[-1].get("sort") or [])
+        used.append(f"urlscan.io ({n} scans, {leaks} with token-like params)")
+    # ---------------- results
+    ok = scope_ok(new_names)
+    fresh = sorted(ok - known_hosts)
+    with open(os.path.join(D, "intel.hosts.txt"), "w") as f: f.write("".join(h + "\n" for h in fresh))
+    with open(os.path.join(D, "intel.origins.txt"), "w") as f:
+        for ip, why in sorted(origins.items()): f.write(f"{ip}\t{'; '.join(sorted(why))[:300]}\n")
+    ports.sort()
+    with open(os.path.join(D, "intel.ports.txt"), "w") as f:
+        for pri, hp, ip, p in ports: f.write(f"{hp}\t{JUICY.get(p, 'web' if p in WEB else '')}\n")
+    items.append({"kind": "intel-summary", "sources": used, "skipped": skipped, "new_hosts": len(fresh), "origins": len(origins),
+                  "ports": len(ports), "juicy_ports": sum(1 for x in ports if x[0] == 0)})
+    with open(os.path.join(D, "intel.jsonl"), "w") as f:
+        for it in items: f.write(json.dumps(it) + "\n")
+    L = [f"# Internet-scan intel — {apex}", "", "Sources used: " + ("; ".join(used) or "none"), ""]
+    if skipped: L += ["Not used (add the key to env.sh to enable): " + "; ".join(skipped), ""]
+    jp = [x for x in ports if x[0] == 0]
+    if jp:
+        L += ["## Non-web services seen by Shodan (no port scan needed)", "Verify reachability and auth by hand (permission rules for ports still apply to ACTIVE checks).", ""]
+        L += [f"- **{hp}** {JUICY.get(p)}" for _, hp, ip, p in jp[:60]] + [""]
+    vul = [i for i in items if i["kind"] == "internetdb" and i.get("vulns")]
+    if vul:
+        L += ["## CVEs Shodan associates with these IPs (version-based, unverified)", ""]
+        L += [f"- {', '.join(i['hosts'][:2]) or i['ip']} ({i['ip']}): {', '.join(i['vulns'][:8])}" for i in vul[:40]] + [""]
+    if origins:
+        L += ["## Origin-IP candidates (serve the target's cert/favicon/name, not in our DNS, not CDN)",
+              "Check with the hostname pinned to the IP through Caido; a hit = WAF/CDN bypass.", ""]
+        L += [f"- {ip} — {'; '.join(sorted(w))[:200]}" for ip, w in sorted(origins.items())[:50]] + [""]
+    if fresh:
+        L += [f"## {len(fresh)} new in-scope names (resolved on the next run)", ""] + [f"- {h}" for h in fresh[:80]] + [""]
+    lk = [i for i in items if i["kind"] == "urlscan-sensitive"]
+    if lk:
+        L += ["## urlscan.io scans with token-like parameters (values masked)",
+              "Third-party exposure of reset/invite/signed links. Never open or use them; report the pattern via the harness.", ""]
+        L += [f"- {i['date']} {i['url'][:200]}" for i in lk[:40]] + [""]
+    open(os.path.join(D, "intel.md"), "w").write("\n".join(L) + "\n")
+    log(f"done: {'; '.join(used)} | {len(fresh)} new names, {len(origins)} origin candidates, {len(jp)} non-web services")
+    for s in skipped: log("skipped: " + s)
+
+
+if __name__ == "__main__":
+    main()

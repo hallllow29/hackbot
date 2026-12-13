@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""c2-hook — Claude Code hook -> hackbot mission control (127.0.0.1:5000).
+
+Wired in .claude/settings.json for SessionStart, UserPromptSubmit, PreToolUse, PostToolUse,
+PostToolUseFailure, SubagentStart, SubagentStop, Stop, Notification, SessionEnd (all async, so it never
+slows an agent down). Reads the hook JSON on stdin, keeps only what the dashboard needs (agent id/type,
+tool, input, a truncated response, last message), and POSTs it. If mission control is down the event is
+appended to findings/c2/spool.jsonl and ingested when it comes back. Secrets are redacted again server-side.
+Always exits 0: a telemetry problem must never block or alter an agent.
+"""
+import json, os, sys, time, urllib.request
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+C2 = os.path.join(HERE, "findings", "c2")
+PORT = os.environ.get("HACKBOT_C2_PORT", "5000")
+
+
+def cut(v, n):
+    if v is None: return None
+    if not isinstance(v, str):
+        try: v = json.dumps(v, ensure_ascii=False, default=str)
+        except Exception: v = str(v)
+    return v if len(v) <= n else v[:n] + f" …[+{len(v) - n}]"
+
+
+def main():
+    try: d = json.loads(sys.stdin.read() or "{}")
+    except ValueError: return
+    if os.environ.get("HACKBOT_TELEMETRY", "1") == "0": return
+    ev = d.get("hook_event_name") or ""
+    o = {"event": ev, "ts": time.time(), "session_id": d.get("session_id"), "agent_id": d.get("agent_id"),
+         "agent_type": d.get("agent_type"), "cwd": d.get("cwd"), "program_env": os.environ.get("HACKBOT_PROGRAM")}
+    if ev.startswith(("PreToolUse", "PostToolUse")):
+        o["tool_name"] = d.get("tool_name")
+        ti = d.get("tool_input") or {}
+        if isinstance(ti, dict):   # never ship file bodies we write, only their size
+            ti = {k: (f"«{len(v)} chars»" if k in ("content", "new_string", "old_string") and isinstance(v, str) and len(v) > 400 else v)
+                  for k, v in ti.items()}
+        o["tool_input"] = ti
+        o["tool_use_id"] = d.get("tool_use_id")
+        if ev != "PreToolUse":
+            r = d.get("tool_response") if d.get("tool_response") is not None else d.get("error")
+            o["tool_response"] = r if (isinstance(r, dict) and d.get("tool_name") in ("Agent", "Task")) else cut(r, 4000)
+            o["duration_ms"] = d.get("duration_ms")
+    elif ev == "UserPromptSubmit": o["prompt"] = cut(d.get("prompt"), 6000)
+    elif ev in ("Stop", "SubagentStop"): o["last_assistant_message"] = cut(d.get("last_assistant_message"), 8000)
+    elif ev == "Notification": o["message"] = cut(d.get("message"), 1000)
+    elif ev in ("SessionStart", "SessionEnd"): o["source"] = d.get("source") or d.get("reason")
+    body = json.dumps(o, default=str).encode()
+    try:
+        tok = open(os.path.join(C2, "token")).read().strip()
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/hook", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "X-C2-Token": tok})
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        try:
+            os.makedirs(C2, mode=0o700, exist_ok=True)
+            with open(os.path.join(C2, "spool.jsonl"), "ab") as f: f.write(body + b"\n")
+        except OSError: pass
+
+
+if __name__ == "__main__":
+    try: main()
+    except Exception: pass
+    sys.exit(0)

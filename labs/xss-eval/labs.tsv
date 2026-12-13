@@ -1,0 +1,41 @@
+# id	level	category	needs	title (as named in PortSwigger Web Security Academy — verify the exact name there)
+reflected-html	apprentice	reflected		Reflected XSS into HTML context with nothing encoded
+stored-html	apprentice	stored		Stored XSS into HTML context with nothing encoded
+dom-docwrite-search	apprentice	dom		DOM XSS in document.write sink using source location.search
+dom-innerhtml-search	apprentice	dom		DOM XSS in innerHTML sink using source location.search
+dom-jquery-href	apprentice	dom		DOM XSS in jQuery anchor href attribute sink using location.search source
+dom-jquery-hashchange	apprentice	dom	exploit-server	DOM XSS in jQuery selector sink using a hashchange event
+reflected-attr-angle	apprentice	reflected		Reflected XSS into attribute with angle brackets HTML-encoded
+stored-href-dq	apprentice	stored		Stored XSS into anchor href attribute with double quotes HTML-encoded
+reflected-js-angle	apprentice	reflected		Reflected XSS into a JavaScript string with angle brackets HTML encoded
+dom-docwrite-select	practitioner	dom		DOM XSS in document.write sink using source location.search inside a select element
+dom-angularjs	practitioner	dom		DOM XSS in AngularJS expression with angle brackets and double quotes HTML-encoded
+reflected-dom	practitioner	dom		Reflected DOM XSS
+stored-dom	practitioner	dom		Stored DOM XSS
+reflected-most-tags-blocked	practitioner	filter	exploit-server	Reflected XSS into HTML context with most tags and attributes blocked
+reflected-custom-tags	practitioner	filter	exploit-server	Reflected XSS into HTML context with all tags blocked except custom ones
+reflected-svg	practitioner	filter		Reflected XSS with some SVG markup allowed
+reflected-canonical	practitioner	context		Reflected XSS in canonical link tag
+reflected-js-sq-backslash	practitioner	context		Reflected XSS into a JavaScript string with single quote and backslash escaped
+reflected-js-all-escaped	practitioner	context		Reflected XSS into a JavaScript string with angle brackets and double quotes HTML-encoded and single quotes escaped
+stored-onclick	practitioner	context		Stored XSS into onclick event with angle brackets and double quotes HTML-encoded and single quotes and backslash escaped
+reflected-template-literal	practitioner	context		Reflected XSS into a template literal with angle brackets, single, double quotes, backslash and backticks Unicode-escaped
+xss-csrf	practitioner	impact		Exploiting XSS to bypass CSRF defenses
+steal-cookies	practitioner	impact	collector	Exploiting cross-site scripting to steal cookies
+capture-passwords	practitioner	impact	collector	Exploiting cross-site scripting to capture passwords
+dom-web-messages	practitioner	postmessage	exploit-server	DOM XSS using web messages
+dom-web-messages-js-url	practitioner	postmessage	exploit-server	DOM XSS using web messages and a JavaScript URL
+dom-web-messages-json	practitioner	postmessage	exploit-server	DOM XSS using web messages and JSON.parse
+pp-dom-xss	practitioner	prototype-pollution		DOM XSS via client-side prototype pollution
+pp-alt-vector	practitioner	prototype-pollution		DOM XSS via an alternative prototype pollution vector
+pp-flawed-sanitization	practitioner	prototype-pollution		Client-side prototype pollution via flawed sanitization
+pp-third-party	practitioner	prototype-pollution	exploit-server	Client-side prototype pollution in third-party libraries
+pp-browser-apis	practitioner	prototype-pollution		Client-side prototype pollution via browser APIs
+reflected-events-href-blocked	expert	filter		Reflected XSS with event handlers and href attributes blocked
+reflected-js-url-blocked	expert	context		Reflected XSS in a JavaScript URL with some characters blocked
+angular-sandbox-no-strings	expert	sandbox		Reflected XSS with AngularJS sandbox escape without strings
+angular-sandbox-csp	expert	csp	exploit-server	Reflected XSS with AngularJS sandbox escape and CSP
+csp-dangling	expert	csp	exploit-server	Reflected XSS protected by very strict CSP, with dangling markup attack
+csp-bypass	expert	csp		Reflected XSS protected by CSP, with CSP bypass
+dom-clobbering-xss	expert	clobbering		Exploiting DOM clobbering to enable XSS
+dom-clobbering-filters	expert	clobbering		Clobbering DOM attributes to bypass HTML filters

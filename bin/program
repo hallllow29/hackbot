@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""
+program — which bug bounty program is active. scope.yaml is what bin/scope-check (and every agent) obeys;
+scopes/<slug>.scope.yaml holds one file per program.
+
+  program                  list programs (* = active)
+  program show [slug]      scope, limits, excluded findings, memory file
+  program use <slug>       make <slug> active: copies scopes/<slug>.scope.yaml -> scope.yaml
+                           (the old scope.yaml is backed up first if it isn't identical to a scopes/ file)
+                           and creates knowledge/<slug>.md from the template if missing.
+
+Switching changes what the bot is allowed to touch: the HUMAN decides it. The harness only proposes it.
+"""
+import os, sys, shutil, time, filecmp, importlib.util, importlib.machinery
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_loader("hb_c2", importlib.machinery.SourceFileLoader("hb_c2", os.path.join(ROOT, "bin", "c2")))
+c2 = importlib.util.module_from_spec(spec); spec.loader.exec_module(c2)
+SCOPE, SCOPES = os.path.join(ROOT, "scope.yaml"), os.path.join(ROOT, "scopes")
+
+def lst():
+    for p in c2.scope_programs():
+        mem = os.path.exists(os.path.join(ROOT, "knowledge", p["slug"] + ".md"))
+        print(f"{'*' if p['active'] else ' '} {p['slug']:<14} {p['name'][:48]:<48} {len(p['in']):>4} in-scope  {p['platform'] or '':<10} memory {'yes' if mem else 'no'}")
+
+def show(slug):
+    slug = slug or c2.default_program()
+    f = os.path.join(SCOPES, slug + ".scope.yaml")
+    if not os.path.exists(f): f = SCOPE
+    print(f"# {slug}  ({os.path.relpath(f, ROOT)})\n")
+    print(open(f, encoding="utf-8", errors="replace").read())
+
+def use(slug):
+    src = os.path.join(SCOPES, slug + ".scope.yaml")
+    if not os.path.exists(src): sys.exit(f"program: no scopes/{slug}.scope.yaml — available: " + ", ".join(p["slug"] for p in c2.scope_programs()))
+    if os.path.exists(SCOPE) and not any(filecmp.cmp(SCOPE, os.path.join(SCOPES, f), shallow=False)
+                                         for f in os.listdir(SCOPES) if f.endswith(".scope.yaml")):
+        bak = os.path.join(SCOPES, f".scope.yaml.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(SCOPE, bak); print(f"program: old scope.yaml was not in scopes/ — backed up to {os.path.relpath(bak, ROOT)}")
+    shutil.copy2(src, SCOPE)
+    mem, tpl = os.path.join(ROOT, "knowledge", slug + ".md"), os.path.join(ROOT, "knowledge", "_TEMPLATE.md")
+    if not os.path.exists(mem) and os.path.exists(tpl):
+        open(mem, "w").write(open(tpl).read().replace("<program>", slug)); print(f"program: created knowledge/{slug}.md")
+    c2._SCOPES["t"] = 0
+    p = next((x for x in c2.scope_programs() if x["slug"] == slug), {})
+    print(f"program: ACTIVE = {slug} — {p.get('name', '')} ({len(p.get('in', []))} in-scope patterns). scope-check now enforces this program.")
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if not a or a[0] == "list": lst()
+    elif a[0] == "show": show(a[1] if len(a) > 1 else None)
+    elif a[0] == "use" and len(a) == 2: use(c2.slugify(a[1]))
+    else: print(__doc__)

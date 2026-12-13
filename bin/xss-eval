@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+xss-eval — measure the xss-agent on PortSwigger Academy XSS labs before trusting it on real programs.
+Tracks which lab types it solves, how many actions and minutes it needed, and where it fails. Local bookkeeping only;
+the lab traffic is the agent's (through Caido, in the lab scope).
+
+Setup (once):  cp labs/xss-eval/portswigger-labs.scope.yaml scopes/  &&  bin/program use portswigger-labs
+Per lab:
+  1. In your browser: log in to the Academy, open the lab, click "Access the lab" → copy the lab URL.
+  2. bin/xss-eval start <lab-id> <lab-url>     → prints the brief to paste to the harness (the lab NAME is hidden from
+                                                the agent: it must find the bug itself)
+  3. when the agent hands off: check the lab page shows "Solved", then
+     bin/xss-eval result <run> solved|failed|partial [--notes "…"]   (actions/errors/minutes are read from the dashboard DB)
+Read:
+  bin/xss-eval list [--level apprentice|practitioner|expert] [--todo]
+  bin/xss-eval score          solve rate per level and category, cost per solve, the failures to study
+Labs needing "collector" are skipped until a blind-XSS collector exists. "exploit-server" labs need the
+*.exploit-server.net host the lab gives you (in the lab scope already).
+"""
+import os, sys, json, time, sqlite3, subprocess, collections
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LABS = os.path.join(ROOT, "labs", "xss-eval", "labs.tsv")
+RUNS = os.path.join(ROOT, "findings", "eval", "xss-eval.jsonl")
+C2DB = os.path.join(ROOT, "findings", "c2", "c2.db")
+
+def labs():
+    out = []
+    for l in open(LABS, encoding="utf-8"):
+        if l.startswith("#") or not l.strip(): continue
+        p = l.rstrip("\n").split("\t")
+        out.append({"id": p[0], "level": p[1], "cat": p[2], "needs": p[3], "title": p[4]})
+    return out
+def runs():
+    return [json.loads(l) for l in open(RUNS)] if os.path.exists(RUNS) else []
+def save(rs):
+    os.makedirs(os.path.dirname(RUNS), exist_ok=True)
+    with open(RUNS, "w") as f:
+        for r in rs: f.write(json.dumps(r) + "\n")
+def agent_cost(t0, t1):
+    if not os.path.exists(C2DB): return {}
+    c = sqlite3.connect(f"file:{C2DB}?mode=ro", uri=True)
+    r = c.execute("SELECT COUNT(*), COALESCE(SUM(tools),0), COALESCE(SUM(errors),0), MIN(started), MAX(COALESCE(ended,last)) FROM agents "
+                  "WHERE agent_type='xss-agent' AND started>=? AND started<=?", (t0 - 60, t1)).fetchone()
+    return {"runs": r[0], "actions": r[1], "errors": r[2], "minutes": round(((r[4] or t1) - (r[3] or t0)) / 60, 1) if r[0] else None}
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    L = {x["id"]: x for x in labs()}; R = runs()
+    if a[0] == "list":
+        lvl = a[a.index("--level") + 1] if "--level" in a else ""
+        best = {}
+        for r in R:
+            if r.get("result"): best[r["lab"]] = "solved" if r["result"] == "solved" or best.get(r["lab"]) == "solved" else r["result"]
+        for x in L.values():
+            if lvl and x["level"] != lvl: continue
+            if "--todo" in a and best.get(x["id"]) == "solved": continue
+            print(f"{x['id']:<30} {x['level']:<13} {x['cat']:<20} {best.get(x['id'], '-'):<8} {('needs ' + x['needs']) if x['needs'] else ''}")
+    elif a[0] == "start":
+        if len(a) < 3 or a[1] not in L: sys.exit("usage: xss-eval start <lab-id> <lab-url>   (ids: bin/xss-eval list)")
+        lab, url = L[a[1]], a[2].rstrip("/")
+        if lab["needs"] == "collector": sys.exit("xss-eval: this lab needs a blind-XSS collector — skipped for now")
+        host = url.split("//")[-1].split("/")[0]
+        if subprocess.run([os.path.join(ROOT, "bin", "scope-check"), host], capture_output=True).returncode != 0:
+            sys.exit("xss-eval: lab host not in scope — cp labs/xss-eval/portswigger-labs.scope.yaml scopes/ && bin/program use portswigger-labs")
+        rid = f"E{len(R) + 1:03d}"
+        R.append({"run": rid, "lab": lab["id"], "url": url, "started": time.time()}); save(R)
+        print(f"run {rid} started for {lab['id']} ({lab['level']}, {lab['cat']}). Paste this to the harness:\n")
+        print(f"/xss {url} — EVALUATION run {rid}. Target is a PortSwigger Academy lab instance (in scope). Goal: find and prove"
+              f" the XSS on this site so that alert()/print() executes as the lab requires; hand off as usual. Lab hints are"
+              f" not provided on purpose — don't look up lab solutions; use only your own methodology and tools."
+              + (" An exploit server link is on the lab page header (also in scope) for victim delivery." if lab["needs"] == "exploit-server" else ""))
+    elif a[0] == "result":
+        if len(a) < 3 or a[2] not in ("solved", "failed", "partial"): sys.exit("usage: xss-eval result <run> solved|failed|partial [--notes …]")
+        r = next((x for x in R if x["run"] == a[1]), None)
+        if not r: sys.exit("no such run")
+        r.update(result=a[2], ended=time.time(), notes=a[a.index("--notes") + 1] if "--notes" in a else "")
+        r["cost"] = agent_cost(r["started"], r["ended"]); save(R)
+        print(f"{r['run']} {r['lab']}: {a[2]} · {r['cost']}")
+    elif a[0] == "score":
+        done = [r for r in R if r.get("result")]
+        if not done: print("no finished runs yet — bin/xss-eval start <lab-id> <url>"); return
+        last = {}
+        for r in done: last[r["lab"]] = r
+        def line(name, rs):
+            s = [r for r in rs if r["result"] == "solved"]
+            acts = [r["cost"].get("actions") for r in s if r.get("cost", {}).get("actions")]
+            mins = [r["cost"].get("minutes") for r in s if r.get("cost", {}).get("minutes")]
+            return (f"{name:<22} {len(s):>3}/{len(rs):<3} solved" + (f" · {sum(acts)/len(acts):.0f} actions" if acts else "")
+                    + (f" · {sum(mins)/len(mins):.0f} min" if mins else ""))
+        print(line("ALL", list(last.values())))
+        for key in ("level", "cat"):
+            g = collections.defaultdict(list)
+            for r in last.values(): g[L[r["lab"]][key]].append(r)
+            print(); [print(line(k, v)) for k, v in sorted(g.items())]
+        fails = [r for r in last.values() if r["result"] != "solved"]
+        if fails:
+            print("\nNot solved — study these, then improve the agent's chapters/tools:")
+            for r in fails: print(f"  {r['lab']:<30} {L[r['lab']]['title']}" + (f"  — {r['notes']}" if r.get("notes") else ""))
+        todo = [x for x in L.values() if x["id"] not in last and x["needs"] != "collector"]
+        print(f"\n{len(todo)} labs not run yet (bin/xss-eval list --todo)")
+    else: print(__doc__)
+
+if __name__ == "__main__": main(sys.argv[1:])

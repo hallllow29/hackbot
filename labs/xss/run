@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""labs/xss/run — benchmark the XSS tooling against the local lab. LOCALHOST ONLY, no internet.
+
+  labs/xss/run                 # self-test every case, then score the automated pipeline
+  labs/xss/run --only r01,d04  # subset
+  labs/xss/run --serve         # just start the lab (for manual / agent practice) and wait
+  labs/xss/run --keep          # keep the sandbox directory for inspection
+
+How it scores, per case:
+  ref       the case's reference solution fires a dialog (proves the lab case is valid)
+  detected  the tools flagged it (xss-probe LIKELY/context, or a dom-xss-scan record)
+  exploited a payload produced by the tools (xss-craft / xss-craft --dom) fired a dialog
+            in headless Chrome (with simulated focus/hover/click where the payload needs it)
+The tools run from a SANDBOX copy of bin/ whose scope.yaml contains only 127.0.0.1 — the
+real scope.yaml is never touched — through a stand-in proxy that forwards to the lab only
+and logs whether every request carried the hackbot header.
+"""
+import importlib.machinery, importlib.util, json, os, shutil, signal, socket, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+
+LAB = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(LAB))
+TOOLS = ["scope-check", "xss-probe", "xss-craft", "xss-gadgets", "dom-xss-scan"]
+HDR = "X-Hackbot-Lab: 1"
+
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+def load_cases():
+    ld = importlib.machinery.SourceFileLoader("xsslab", os.path.join(LAB, "server.py"))
+    spec = importlib.util.spec_from_loader("xsslab", ld); m = importlib.util.module_from_spec(spec); ld.exec_module(m)
+    return m.CASES
+
+def wait_port(p, t=10):
+    end = time.time() + t
+    while time.time() < end:
+        try: socket.create_connection(("127.0.0.1", p), 0.3).close(); return True
+        except OSError: time.sleep(0.2)
+    return False
+
+def verify(items, sandbox):
+    if not items: return {}
+    f = os.path.join(sandbox, f"items-{time.time_ns()}.json")
+    json.dump(items, open(f, "w"))
+    r = subprocess.run(["node", os.path.join(LAB, "verify.js"), f], capture_output=True, text=True, timeout=60 + 12 * len(items))
+    try: return {x["key"]: x for x in json.loads(r.stdout.strip().splitlines()[-1])}
+    except Exception:
+        print("[verify] failed:", r.stderr[-800:], file=sys.stderr); return {}
+
+def main():
+    a = sys.argv[1:]
+    only = set(a[a.index("--only") + 1].split(",")) if "--only" in a else None
+    keep = "--keep" in a; serve = "--serve" in a
+    CASES = {k: v for k, v in load_cases().items() if not only or k in only}
+    sandbox = tempfile.mkdtemp(prefix="hackbot-xsslab-")
+    os.makedirs(os.path.join(sandbox, "bin")); os.makedirs(os.path.join(sandbox, "poc"))
+    for t in TOOLS: shutil.copy2(os.path.join(ROOT, "bin", t), os.path.join(sandbox, "bin", t))
+    open(os.path.join(sandbox, "scope.yaml"), "w").write('program: "xss-lab"\nin_scope:\n  - "127.0.0.1"\nout_of_scope: []\n')
+    corpus = os.path.join(ROOT, ".claude", "agent-data", "xss-agent", "corpus")
+    if os.path.isdir(corpus):
+        d = os.path.join(sandbox, ".claude", "agent-data", "xss-agent"); os.makedirs(d); os.symlink(corpus, os.path.join(d, "corpus"))
+    lp, pp = free_port(), free_port()
+    procs = [subprocess.Popen([sys.executable, os.path.join(LAB, "server.py"), "--port", str(lp), "--poc-dir", os.path.join(sandbox, "poc")]),
+             subprocess.Popen([sys.executable, os.path.join(LAB, "proxy.py"), str(pp), f"127.0.0.1:{lp}",
+                               os.path.join(sandbox, "proxy.log"), HDR.split(":")[0]])]
+    base = f"http://127.0.0.1:{lp}"
+    try:
+        if not (wait_port(lp) and wait_port(pp)): sys.exit("lab failed to start")
+        if serve:
+            print(f"lab: {base}/   (Ctrl-C to stop)  sandbox: {sandbox}"); signal.pause()
+        env = dict(os.environ, CAIDO_PROXY=f"127.0.0.1:{pp}", HACKBOT_BB_HEADER=HDR, HACKBOT_RPS="8", HACKBOT_NO_BROWSER="1")
+        res = {k: {"ref": None, "detected": False, "exploited": False, "how": ""} for k in CASES}
+
+        # ---------- 1. self-test: every reference solution must fire
+        items = []
+        for k, c in CASES.items():
+            s = c["sol"]; target = f"{base}/c/{k}{c['default']}"
+            if "q" in s:
+                url = f"{base}/c/{k}?q=" + urllib.parse.quote(s["q"], safe="")
+            elif "poc" in s:
+                fn = f"ref-{k}.html"
+                open(os.path.join(sandbox, "poc", fn), "w").write("<!doctype html>" + s["poc"].replace("{T}", f"{base}/c/{k}"))
+                url = f"{base}/poc/{fn}"
+            elif "post" in s:
+                urllib.request.urlopen(urllib.request.Request(f"{base}/c/{k}", data=urllib.parse.urlencode(s["post"]).encode()), timeout=5)
+                url = f"{base}/c/{k}"
+            else:
+                url = f"{base}/c/{k}" + s.get("path", "")
+            items.append({"key": k, "url": url, "hash_after": s.get("hash_after"), "interact": s.get("interact", False)})
+        for k, r in verify(items, sandbox).items(): res[k]["ref"] = r["fired"]
+
+        # ---------- 2. reflected pipeline: xss-probe -> xss-craft -> verify
+        refl = [k for k, c in CASES.items() if c["kind"] == "reflected"]
+        if refl:
+            uf = os.path.join(sandbox, "refl.txt")
+            open(uf, "w").write("\n".join(f"{base}/c/{k}?q=test" for k in refl) + "\n")
+            subprocess.run([os.path.join(sandbox, "bin", "xss-probe"), "-f", uf], env=env, capture_output=True, text=True, timeout=600)
+            probe = os.path.join(sandbox, "findings", "xss", "probe.jsonl")
+            recs = [json.loads(l) for l in open(probe)] if os.path.exists(probe) else []
+            for r in recs:
+                k = urllib.parse.urlsplit(r["url"]).path.split("/")[-1]
+                if k in res and r.get("contexts"):
+                    res[k]["detected"] = True; res[k]["ctx"] = ",".join(sorted(set(r["contexts"])))
+                    res[k]["verdict"] = ",".join(r.get("verdicts", []))
+            cr = subprocess.run([os.path.join(sandbox, "bin", "xss-craft"), "-f", probe, "--top", "10", "--json"],
+                                env=env, capture_output=True, text=True, timeout=120)
+            cands = json.loads(cr.stdout or "[]")
+            per = {}
+            for c in cands:
+                k = urllib.parse.urlsplit(c["target"]).path.split("/")[-1]
+                per.setdefault(k, [])
+                if len(per[k]) < 16 and c["url"] not in [x["url"] for x in per[k]]: per[k].append(c)
+            items = [{"key": f"{k}|{i}", "url": c["url"], "interact": True}
+                     for k, L in per.items() for i, c in enumerate(L)]
+            vr = verify(items, sandbox)
+            for k, L in per.items():
+                res[k]["tried"] = len(L)
+                for i, c in enumerate(L):
+                    if vr.get(f"{k}|{i}", {}).get("fired"):
+                        res[k]["exploited"] = True; res[k]["how"] = c["payload"]; break
+
+        # ---------- 3. DOM / PP / CSPT pipeline: dom-xss-scan -> xss-craft --dom -> verify
+        dom = [k for k, c in CASES.items() if c["kind"] in ("dom", "pp", "cspt")]
+        if dom:
+            uf = os.path.join(sandbox, "dom.txt")
+            open(uf, "w").write("\n".join(f"{base}/c/{k}{CASES[k]['default']}" for k in dom) + "\n")
+            subprocess.run(["node", os.path.join(sandbox, "bin", "dom-xss-scan"), "-f", uf, "--max", "200"],
+                           env=env, capture_output=True, text=True, timeout=1800)
+            dj = os.path.join(sandbox, "findings", "xss", "dom.jsonl")
+            recs = [json.loads(l) for l in open(dj)] if os.path.exists(dj) else []
+            for r in recs:
+                k = urllib.parse.urlsplit(r.get("target", "")).path.split("/")[-1]
+                if k in res and r.get("kind") in ("SINK-HIT", "PP-SOURCE", "CSPT-CANDIDATE"):
+                    res[k]["detected"] = True
+                    res[k].setdefault("found", set()).add(f"{r.get('kind')}:{r.get('source')}->{r.get('sink', ','.join(r.get('syntax', [])))}")
+            cr = subprocess.run([os.path.join(sandbox, "bin", "xss-craft"), "--dom", dj, "--json", "--poc-dir", os.path.join(sandbox, "poc")],
+                                env=env, capture_output=True, text=True, timeout=120)
+            cands = json.loads(cr.stdout or "[]")
+            items, meta = [], {}
+            for i, c in enumerate(cands):
+                k = urllib.parse.urlsplit(c["target"]).path.split("/")[-1]
+                if c.get("poc"): url = f"{base}/poc/{os.path.basename(c['poc'])}"
+                elif c.get("url"): url = c["url"]
+                else: continue
+                key = f"{k}|{i}"; meta[key] = (k, c)
+                items.append({"key": key, "url": url, "hash_after": c.get("hash_after"), "interact": True})
+            vr = verify(items, sandbox)
+            for key, (k, c) in meta.items():
+                res[k]["tried"] = res[k].get("tried", 0) + 1
+                if vr.get(key, {}).get("fired") and not res[k]["exploited"]:
+                    res[k]["exploited"] = True; res[k]["how"] = f"{c['source']} -> {c['sink']}: {c['payload']}"
+
+        # ---------- 4. report
+        log = open(os.path.join(sandbox, "proxy.log")).read().splitlines() if os.path.exists(os.path.join(sandbox, "proxy.log")) else []
+        lines = ["# XSS lab run", "", f"lab {base} · sandbox {sandbox} · {time.strftime('%Y-%m-%d %H:%M')}", "",
+                 "| case | tier | kind | title | ref | detected | exploited | how / found |", "|---|---|---|---|---|---|---|---|"]
+        tot = {"tool": [0, 0, 0], "agent": [0, 0, 0]}
+        for k, c in CASES.items():
+            r = res[k]; t = tot[c["tier"]]; t[0] += 1; t[1] += r["detected"]; t[2] += r["exploited"]
+            how = r["how"] or ("; ".join(sorted(r.get("found", []))) if r.get("found") else r.get("ctx", "")) or "-"
+            lines.append(f"| {k} | {c['tier']} | {c['kind']} | {c['title']} | {'✅' if r['ref'] else ('n/a' if c['sol'].get('expect_fail') else '❌')} | "
+                         f"{'✅' if r['detected'] else '—'} | {'✅' if r['exploited'] else '—'} | `{how[:110]}` |")
+        lines += ["", f"**tool tier:** detected {tot['tool'][1]}/{tot['tool'][0]}, exploited automatically {tot['tool'][2]}/{tot['tool'][0]}",
+                  f"**agent tier:** detected {tot['agent'][1]}/{tot['agent'][0]}, auto-exploited {tot['agent'][2]}/{tot['agent'][0]} "
+                  "(the rest is the LLM agent's job: CSP/gadget/filter reasoning)",
+                  f"**reference solutions firing:** {sum(1 for r in res.values() if r['ref'])}/{sum(1 for c in CASES.values() if not c['sol'].get('expect_fail'))}"
+                  " (cases marked n/a document a vector that does NOT work, to catch false positives)",
+                  f"**proxy:** {len(log)} tool requests, {sum('hdr=yes' in l for l in log)} with the hackbot header, "
+                  f"{sum(l.startswith('BLOCKED') for l in log)} blocked (non-lab)"]
+        out = "\n".join(lines)
+        os.makedirs(os.path.join(LAB, "results"), exist_ok=True)
+        open(os.path.join(LAB, "results", "last-run.md"), "w").write(out + "\n")
+        print(out)
+    finally:
+        for p in procs: p.terminate()
+        if not keep: shutil.rmtree(sandbox, ignore_errors=True)
+        else: print("sandbox kept:", sandbox)
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""
+hyp — the test plan: one row per (host × surface × bug class) idea, with its status, so no agent tests the same thing
+twice, a run can resume, and the harness knows what's covered. Stored in the mission-control DB (dashboard: Findings
+› Test plan). Local only.
+
+  hyp add <host> --class xss --surface "<endpoint / param / feature / sink>" --idea "<what to try and why>" [--agent A]
+        -> H-<n> (an identical host+class+surface returns the existing id)
+  hyp set <H-id> testing|confirmed|rejected|blocked|untested [--note "<what you did / why>"] [--finding F-xxx]
+  hyp list [--host H] [--class C] [--status S] [--all-programs]
+  hyp tried <host> [--class C]     what was already tried there (read this at intake; don't repeat it)
+  hyp stats
+
+Statuses: untested → testing → confirmed (= a KB candidate exists, link it) | rejected (note WHY: encoded, sanitizer X,
+CSP, not reflected…) | blocked (needs account / approval / collector). A rejected note is as valuable as a finding.
+"""
+import os, sys, time, re, importlib.util, importlib.machinery
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sp = importlib.util.spec_from_loader("hb_c2", importlib.machinery.SourceFileLoader("hb_c2", os.path.join(ROOT, "bin", "c2")))
+c2 = importlib.util.module_from_spec(sp); sp.loader.exec_module(c2)
+ST = ("untested", "testing", "confirmed", "rejected", "blocked")
+
+def flags(a):
+    o, pos, i = {}, [], 0
+    while i < len(a):
+        if a[i].startswith("--"):
+            k = a[i][2:]
+            if k in ("all-programs",): o[k] = True
+            else: o[k] = a[i + 1] if i + 1 < len(a) else ""; i += 1
+        else: pos.append(a[i])
+        i += 1
+    return o, pos
+
+def hid(n): return f"H-{n}"
+def num(h):
+    m = re.fullmatch(r"(?:H-)?(\d+)", h.strip(), re.I)
+    if not m: sys.exit(f"hyp: bad id {h}")
+    return int(m.group(1))
+
+def row(r): return (f"{hid(r['id']):<6} {r['status']:<9} {r['class']:<8} {r['host'][:34]:<34} {r['surface'][:46]:<46}"
+                    + (f" → {r['finding']}" if r["finding"] else "") + (f"\n       idea: {r['idea'][:150]}" if r["idea"] else "")
+                    + (f"\n       note: {r['note'][:200]}" if r["note"] else ""))
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    cmd, (o, pos) = a[0], flags(a[1:])
+    prog = o.get("program") or c2.default_program()
+    with c2.conn() as c:
+        if cmd == "add":
+            if not pos or not o.get("class") or not o.get("surface"): sys.exit("usage: hyp add <host> --class C --surface S --idea I")
+            host = pos[0].lower().strip()
+            if c2.subprocess.run([os.path.join(ROOT, "bin", "scope-check"), host], capture_output=True).returncode != 0:
+                sys.exit(f"hyp: {host} is not in scope")
+            ex = c.execute("SELECT id FROM hyps WHERE program=? AND host=? AND class=? AND surface=?",
+                           (prog, host, o["class"].lower(), o["surface"])).fetchone()
+            if ex: print(f"{hid(ex['id'])} (exists)"); return
+            now = time.time()
+            cur = c.execute("INSERT INTO hyps(program,host,surface,class,idea,status,agent,note,finding,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (prog, host, o["surface"], o["class"].lower(), o.get("idea", ""), "untested", o.get("agent", ""), "", "", now, now))
+            print(hid(cur.lastrowid))
+        elif cmd == "set":
+            if len(pos) < 2 or pos[1] not in ST: sys.exit("usage: hyp set <H-id> " + "|".join(ST) + " [--note …] [--finding F-x]")
+            r = c.execute("SELECT * FROM hyps WHERE id=?", (num(pos[0]),)).fetchone()
+            if not r: sys.exit("hyp: no such id")
+            if pos[1] == "rejected" and not (o.get("note") or r["note"]): sys.exit("hyp: a rejection needs --note (why it failed)")
+            note = (r["note"] + " | " if r["note"] and o.get("note") else r["note"] if not o.get("note") else "") + (o.get("note") or "")
+            c.execute("UPDATE hyps SET status=?, note=?, finding=COALESCE(NULLIF(?,''),finding), updated=? WHERE id=?",
+                      (pos[1], note[-2000:], o.get("finding", ""), time.time(), r["id"]))
+            print(f"{hid(r['id'])} -> {pos[1]}")
+        elif cmd in ("list", "tried"):
+            q, args = "SELECT * FROM hyps WHERE 1=1", []
+            if not o.get("all-programs"): q += " AND program=?"; args.append(prog)
+            host = o.get("host") or (pos[0] if cmd == "tried" and pos else "")
+            if host: q += " AND host=?"; args.append(host.lower())
+            if o.get("class"): q += " AND class=?"; args.append(o["class"].lower())
+            if o.get("status"): q += " AND status=?"; args.append(o["status"])
+            if cmd == "tried": q += " AND status!='untested'"
+            rows = c.execute(q + " ORDER BY host, CASE status WHEN 'testing' THEN 0 WHEN 'untested' THEN 1 WHEN 'confirmed' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END, id", args).fetchall()
+            if not rows: print("nothing" + (" tried yet" if cmd == "tried" else "")); return
+            for r in rows: print(row(r))
+        elif cmd == "stats":
+            for r in c.execute("SELECT class, status, COUNT(*) n FROM hyps WHERE program=? GROUP BY 1,2 ORDER BY 1,2", (prog,)):
+                print(f"{r['class']:<10} {r['status']:<10} {r['n']}")
+        else: print(__doc__)
+
+if __name__ == "__main__": main(sys.argv[1:])

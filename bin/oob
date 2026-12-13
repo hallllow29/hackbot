@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""
+oob — out-of-band callbacks for blind bugs (blind RCE, blind SSTI, SSRF, blind XXE, blind XSS pings), via interactsh.
+One unique token per injection point, so every callback proves exactly which payload fired.
+
+  oob start            start interactsh-client in the background (session kept in findings/oob/)
+  oob status           running? which callback domain?
+  oob url <label>      a fresh callback host for one injection point, e.g.  r7k2-ssti-search.<id>.oast.fun
+                       (label = short [a-z0-9-], e.g. "cmdi-ping-host"); the token is recorded with the label
+  oob hits [token|label]   callbacks received (protocol, from IP, time) — the proof
+  oob stop
+
+Server: the public interactsh servers by default (a third party sees the callbacks — fine for most programs,
+check the rules). Self-hosted: OOB_SERVER=<your.domain> OOB_TOKEN=<token> in env.sh.
+Payloads must only make the target RESOLVE or FETCH the callback host (nslookup / curl / DNS lookup) — never send
+data out of the target beyond a fixed marker (no `$(whoami)` exfil unless the human approves it).
+"""
+import os, sys, re, json, time, random, string, signal, subprocess, shutil
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+D = os.path.join(ROOT, "findings", "oob")
+PID, PAY, LOG, TOK = (os.path.join(D, f) for f in ("client.pid", "payload.txt", "interactions.jsonl", "tokens.jsonl"))
+
+def running():
+    try:
+        pid = int(open(PID).read())
+        os.kill(pid, 0)
+        return pid if "interactsh" in open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="replace") else None
+    except (OSError, ValueError): return None
+
+def base():
+    if not os.path.exists(PAY): return None
+    vals = [l.strip() for l in open(PAY) if l.strip()]
+    return vals[-1] if vals else None
+
+def start():
+    if running(): print(f"oob: already running — {base()}"); return
+    exe = shutil.which("interactsh-client") or os.path.expanduser("~/go/bin/interactsh-client")
+    if not os.path.exists(exe): sys.exit("oob: interactsh-client missing — go install github.com/projectdiscovery/interactsh/cmd/interactsh-client@latest")
+    os.makedirs(D, mode=0o700, exist_ok=True)
+    cmd = [exe, "-json", "-o", LOG, "-sf", os.path.join(D, "session.yaml"), "-ps", "-psf", PAY, "-pi", "5", "-n", "1"]
+    if os.environ.get("OOB_SERVER"): cmd += ["-server", os.environ["OOB_SERVER"]]
+    if os.environ.get("OOB_TOKEN"): cmd += ["-token", os.environ["OOB_TOKEN"]]
+    p = subprocess.Popen(cmd, stdout=open(os.path.join(D, "client.log"), "a"), stderr=subprocess.STDOUT, start_new_session=True)
+    open(PID, "w").write(str(p.pid))
+    for _ in range(40):
+        if base(): break
+        time.sleep(0.5)
+    print(f"oob: running (pid {p.pid}) — callback domain {base() or '(not registered yet — see findings/oob/client.log)'}")
+
+def url(label):
+    b = base()
+    if not b or not running(): sys.exit("oob: not running — bin/oob start")
+    label = re.sub(r"[^a-z0-9-]", "-", label.lower())[:30].strip("-") or "x"
+    tok = "".join(random.choice(string.ascii_lowercase + string.digits) for _ in range(5))
+    host = f"{tok}-{label}.{b}"
+    with open(TOK, "a") as f: f.write(json.dumps({"token": tok, "label": label, "host": host, "ts": time.time()}) + "\n")
+    print(host)
+
+def hits(q=""):
+    toks = [json.loads(l) for l in open(TOK)] if os.path.exists(TOK) else []
+    by = {t["token"]: t for t in toks}
+    if not os.path.exists(LOG): print("oob: no callbacks yet"); return
+    n = 0
+    for l in open(LOG, encoding="utf-8", errors="replace"):
+        try: r = json.loads(l)
+        except ValueError: continue
+        fid = (r.get("full-id") or "").lower()
+        tok = fid.split(".")[0].split("-")[0] if fid else ""
+        t = by.get(tok, {})
+        if q and q not in (tok, t.get("label", "")) and q not in fid: continue
+        n += 1
+        print(f"{r.get('timestamp','')[:19]}  {r.get('protocol','?').upper():<5} from {r.get('remote-address','?'):<16} "
+              f"token={tok or '?'} label={t.get('label','(unknown)')}" + (f" q={r.get('q-type')}" if r.get("q-type") else ""))
+    if not n: print("oob: no matching callbacks" + (" (DNS can take ~30 s; keep the client running)" if running() else " (client is NOT running)"))
+
+def stop():
+    p = running()
+    if not p: print("oob: not running"); return
+    os.kill(p, signal.SIGTERM); print(f"oob: stopped (pid {p})")
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__)
+    elif a[0] == "start": start()
+    elif a[0] == "status": print(f"oob: {'running pid ' + str(running()) if running() else 'not running'} · domain {base() or '-'}")
+    elif a[0] == "url" and len(a) > 1: url(a[1])
+    elif a[0] == "hits": hits(a[1] if len(a) > 1 else "")
+    elif a[0] == "stop": stop()
+    else: print(__doc__)

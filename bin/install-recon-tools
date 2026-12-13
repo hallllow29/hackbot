@@ -31,6 +31,7 @@ tools=(
   "sourcemapper github.com/denandz/sourcemapper@latest"
   "shortscan   github.com/bitquark/shortscan/cmd/shortscan@latest"
   "gowitness   github.com/sensepost/gowitness@latest"
+  "uncover     github.com/projectdiscovery/uncover/cmd/uncover@latest"
   "anew        github.com/tomnomnom/anew@latest"
   "dalfox      github.com/hahwul/dalfox/v2@latest"
 )
@@ -48,6 +49,11 @@ if command -v pipx >/dev/null; then
   done
 fi
 # xss-agent research corpus (GitHub only; gitignored)
+# screenshots for the C2 (bin/recon-shots): playwright from the npx cache + system Chrome (or bundled chromium)
+if command -v node >/dev/null 2>&1; then
+  ls -d "$HOME"/.npm/_npx/*/node_modules/playwright >/dev/null 2>&1 || npx -y playwright@latest --version >/dev/null 2>&1 || echo "    ! playwright fetch failed (bin/recon-shots needs it)"
+  command -v google-chrome >/dev/null 2>&1 || command -v google-chrome-stable >/dev/null 2>&1 || npx -y playwright@latest install chromium >/dev/null 2>&1 || echo "    ! no Chrome/Chromium for bin/recon-shots"
+else echo "    ! node missing: no screenshots (bin/recon-shots)"; fi
 if [ "$UPDATE" = 1 ]; then "$(dirname "$0")/xss-corpus" --update || echo "    ! xss-corpus failed"
 else "$(dirname "$0")/xss-corpus" || echo "    ! xss-corpus failed"; fi
 command -v massdns >/dev/null || echo "[!] puredns needs massdns: sudo apt install massdns"

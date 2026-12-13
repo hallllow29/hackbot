@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""recon-wellknown <apex> [--max-hosts 150] [--budget 2500] [--hosts file]
+
+High-signal file sweep for every live web app of a recon run — the "always check" list of the recon
+library (ch.06), made tech-aware so it stays small:
+  core (every app):   .git/HEAD, .env, .DS_Store, OpenAPI/Swagger (4 paths), GraphQL, Spring actuator,
+                      OIDC discovery; mobile app links (apex/www only)
+  by stack:           PHP -> phpinfo; Apache -> server-status; nginx -> stub_status; IIS/ASP.NET -> trace.axd,
+                      elmah.axd; Java/Spring -> jolokia, /metrics; SPA/JS frameworks -> config.json, env.js,
+                      asset-manifest.json; any non-CDN origin -> .gitlab-ci.yml, docker-compose.yml, .idea, Swagger UI
+Hits must pass a CONTENT check (e.g. .git/HEAD starts with "ref:", OpenAPI JSON has "paths") — status codes
+alone never count, so soft-404 / catch-all 200 pages don't produce noise.
+
+Hosts: one per app cluster (same title/status/size = same app), non-CDN origins first, then by status.
+Output: findings/recon/<apex>/wellknown.jsonl (+ wellknown.md). Secrets are NOT stored: .env -> variable
+names only; git config -> remote URL with credentials stripped; everything else -> a short redacted excerpt.
+All traffic: scope-checked, via Caido, $HACKBOT_BB_HEADER, <= $HACKBOT_RPS, no redirects followed, GET only.
+"""
+import hashlib, json, os, re, sys, urllib.parse
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hbnet
+
+HERE = hbnet.HERE
+
+
+def J(b):
+    try: return json.loads(b.decode("utf-8", "replace"))
+    except ValueError: return None
+
+
+def is_html(b): return bool(re.search(rb"(?i)<(!doctype|html|head|body)\b", b[:2000]))
+
+
+def red(s, n=240):
+    s = re.sub(r"(?i)(pass(word)?|secret|token|key|auth|pwd|cred)[\w-]*\s*[:=]\s*\S+", r"\1=«redacted»", s)
+    s = re.sub(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@", r"\1«creds»@", s)
+    return s[:n]
+
+
+# (path, name, class, points, validator(status, headers, body) -> evidence str | None)
+def v_git_head(s, h, b): return "HEAD -> " + b[:60].decode(errors="replace").strip() if s == 200 and b.startswith(b"ref: refs/") else None
+def v_git_config(s, h, b):
+    if s == 200 and b"[core]" in b[:400] and not is_html(b):
+        m = re.search(rb"url\s*=\s*(\S+)", b)
+        return "git config" + (", remote " + red(m.group(1).decode(errors="replace"), 160) if m else "")
+def v_env(s, h, b):
+    if s != 200 or is_html(b): return None
+    keys = re.findall(rb"(?m)^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,60})\s*=", b[:20000])
+    return f"{len(keys)} variables: " + ", ".join(k.decode() for k in keys[:25]) if len(keys) >= 2 else None
+def v_ds(s, h, b): return "macOS .DS_Store (lists directory contents)" if s == 200 and b[:8] == b"\x00\x00\x00\x01Bud1" else None
+def v_openapi(s, h, b):
+    j = J(b) if s == 200 else None
+    if isinstance(j, dict) and ("swagger" in j or "openapi" in j) and isinstance(j.get("paths"), dict):
+        t = (j.get("info") or {}).get("title", "")
+        return f"OpenAPI {j.get('openapi') or j.get('swagger')} '{red(str(t), 60)}' — {len(j['paths'])} paths"
+def v_swagger_ui(s, h, b): return "Swagger/Redoc UI" if s == 200 and re.search(rb"(?i)swagger-ui|redoc\.standalone|<redoc", b[:60000]) else None
+def v_graphql(s, h, b):
+    j = J(b)
+    if isinstance(j, dict) and (("data" in j and "__typename" in json.dumps(j.get("data"))) or
+                                any("graphql" in json.dumps(e).lower() or "query" in json.dumps(e).lower() for e in (j.get("errors") or [])[:3])):
+        return "GraphQL endpoint answers ({__typename} query)"
+def v_actuator(s, h, b):
+    j = J(b) if s == 200 else None
+    if isinstance(j, dict) and isinstance(j.get("_links"), dict):
+        return "Spring actuator exposes: " + ", ".join(sorted(j["_links"])[:30])
+def v_oidc(s, h, b):
+    j = J(b) if s == 200 else None
+    if isinstance(j, dict) and j.get("issuer") and j.get("authorization_endpoint"):
+        return f"OIDC issuer {red(j['issuer'], 120)}; grants {','.join(j.get('grant_types_supported') or [])[:120]}; " \
+               f"auth {red(j.get('authorization_endpoint', ''), 120)}"
+def v_assetlinks(s, h, b):
+    j = J(b) if s == 200 else None
+    if isinstance(j, list):
+        pk = sorted({(t.get("target") or {}).get("package_name", "") for t in j if isinstance(t, dict)} - {""})
+        return "Android apps: " + ", ".join(pk[:10]) if pk else None
+def v_aasa(s, h, b):
+    j = J(b) if s == 200 else None
+    if isinstance(j, dict) and ("applinks" in j or "webcredentials" in j):
+        ids = re.findall(r'"(?:appID|appIDs)"\s*:\s*\[?\s*"([^"]+)"', json.dumps(j))
+        paths = re.findall(r'"/[^"]{0,80}"', json.dumps(j.get("applinks", {})))[:15]
+        return "iOS apps: " + ", ".join(sorted(set(ids))[:8]) + (" ; deep-link paths " + " ".join(paths) if paths else "")
+def v_server_status(s, h, b): return "Apache server-status (live requests, client IPs, URLs)" if s == 200 and b"Apache Server Status" in b[:3000] else None
+def v_nginx(s, h, b): return "nginx stub_status" if s == 200 and b.startswith(b"Active connections:") else None
+def v_phpinfo(s, h, b):
+    if s == 200 and b"phpinfo()" in b[:5000] and b"PHP Version" in b[:20000]:
+        m = re.search(rb"PHP Version ([\d.]+)", b); return "phpinfo() — PHP " + (m.group(1).decode() if m else "?")
+def v_trace(s, h, b): return "ASP.NET trace.axd (request traces incl. cookies/headers)" if s == 200 and b"Application Trace" in b[:5000] else None
+def v_elmah(s, h, b): return "ELMAH error log (stack traces, sometimes session cookies)" if s == 200 and b"Error Log for" in b[:5000] else None
+def v_jolokia(s, h, b):
+    j = J(b) if s == 200 else None
+    return "Jolokia JMX bridge" if isinstance(j, dict) and isinstance(j.get("value"), dict) and "agent" in json.dumps(j["value"])[:500] else None
+def v_metrics(s, h, b): return "Prometheus metrics" if s == 200 and b.count(b"# HELP ") >= 3 and not is_html(b) else None
+def v_feconfig(s, h, b):
+    if s != 200 or is_html(b) or len(b) > 300000: return None
+    t = b[:50000].decode(errors="replace")
+    keys = re.findall(r'["\']?([A-Za-z_][\w]{2,40}(?:Url|URL|Uri|Endpoint|Host|ClientId|clientId|ApiKey|apiKey|Domain|Tenant|Bucket))["\']?\s*[:=]', t)
+    return "frontend config keys: " + ", ".join(sorted(set(keys))[:20]) if len(set(keys)) >= 2 else None
+def v_assetman(s, h, b):
+    j = J(b) if s == 200 else None
+    if isinstance(j, dict) and isinstance(j.get("files"), dict):
+        maps = [v for v in j["files"].values() if isinstance(v, str) and v.endswith(".map")]
+        return f"CRA asset-manifest: {len(j['files'])} files, {len(maps)} source maps listed"
+def v_ci(s, h, b): return "CI config (.gitlab-ci.yml)" if s == 200 and not is_html(b) and re.search(rb"(?m)^(stages|variables|image|before_script)\s*:", b[:5000]) else None
+def v_compose(s, h, b): return "docker-compose.yml (services, images, env)" if s == 200 and not is_html(b) and re.search(rb"(?m)^services\s*:", b[:5000]) else None
+def v_idea(s, h, b): return "JetBrains .idea project files" if s == 200 and b"<project" in b[:500] and not is_html(b) else None
+
+CORE = [("/.git/HEAD", "git-head", "source code exposure", 9, v_git_head),
+        ("/.git/config", "git-config", "source code exposure", 9, v_git_config),
+        ("/.env", "dotenv", "secrets exposure", 10, v_env),
+        ("/.DS_Store", "ds_store", "info disclosure", 3, v_ds),
+        ("/openapi.json", "openapi", "API schema", 5, v_openapi),
+        ("/swagger.json", "openapi", "API schema", 5, v_openapi),
+        ("/v2/api-docs", "openapi", "API schema", 5, v_openapi),
+        ("/v3/api-docs", "openapi", "API schema", 5, v_openapi),
+        ("/graphql?query=%7B__typename%7D", "graphql", "API schema", 3, v_graphql),
+        ("/actuator", "actuator", "debug endpoint", 6, v_actuator),
+        ("/.well-known/openid-configuration", "oidc", "auth surface", 1, v_oidc)]
+APEX_ONLY = [("/.well-known/assetlinks.json", "assetlinks", "mobile app", 1, v_assetlinks),
+             ("/.well-known/apple-app-site-association", "aasa", "mobile app", 1, v_aasa)]
+BY_TECH = [  # (regex on tech/server/title, checks)
+    (r"php|wordpress|drupal|joomla|laravel|magento", [("/phpinfo.php", "phpinfo", "info disclosure", 5, v_phpinfo),
+                                                      ("/info.php", "phpinfo", "info disclosure", 5, v_phpinfo)]),
+    (r"apache", [("/server-status", "server-status", "info disclosure", 4, v_server_status)]),
+    (r"nginx", [("/nginx_status", "nginx-status", "info disclosure", 1, v_nginx)]),
+    (r"iis|asp\.net|microsoft", [("/trace.axd", "trace-axd", "debug endpoint", 7, v_trace), ("/elmah.axd", "elmah", "debug endpoint", 6, v_elmah)]),
+    (r"java|spring|tomcat|jetty|jboss|wildfly|undertow", [("/jolokia/", "jolokia", "debug endpoint", 7, v_jolokia),
+                                                          ("/actuator/prometheus", "metrics", "info disclosure", 2, v_metrics),
+                                                          ("/swagger-ui.html", "swagger-ui", "API schema", 4, v_swagger_ui)]),
+    (r"react|angular|vue|next\.js|nuxt|svelte|webpack|ember", [("/config.json", "fe-config", "frontend config", 2, v_feconfig),
+                                                               ("/env.js", "fe-config", "frontend config", 2, v_feconfig),
+                                                               ("/assets/config.json", "fe-config", "frontend config", 2, v_feconfig),
+                                                               ("/asset-manifest.json", "asset-manifest", "source maps", 2, v_assetman)]),
+    (r"node|express|koa|fastify|go|python|django|flask|ruby|rails", [("/metrics", "metrics", "info disclosure", 2, v_metrics)]),
+]
+ORIGIN_EXTRA = [("/.gitlab-ci.yml", "ci-config", "source code exposure", 4, v_ci), ("/docker-compose.yml", "compose", "infra disclosure", 4, v_compose),
+                ("/.idea/workspace.xml", "idea", "info disclosure", 3, v_idea), ("/swagger-ui/", "swagger-ui", "API schema", 4, v_swagger_ui),
+                ("/api-docs", "openapi", "API schema", 5, v_openapi)]
+CDNISH = r"cloudflare|akamai|fastly|cloudfront|amazon s3|incapsula|imperva|azure front door|google cloud cdn"
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    def opt(n, d):
+        if n in a: i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
+        return d
+    maxh, budget, hostsf = int(opt("--max-hosts", "150")), int(opt("--budget", "2500")), opt("--hosts", "")
+    apex = a[0].lower(); D = os.path.join(HERE, "findings", "recon", apex)
+    hbnet.need_proxy()
+    recs = []
+    src = os.path.join(D, "http.jsonl") if os.path.exists(os.path.join(D, "http.jsonl")) else os.path.join(HERE, "findings", "recon", apex + ".jsonl")
+    for l in open(src, errors="replace") if os.path.exists(src) else []:
+        try: recs.append(json.loads(l))
+        except ValueError: pass
+    if hostsf:
+        want = {l.strip() for l in open(hostsf) if l.strip()}
+        recs = [r for r in recs if r.get("url") in want or (urllib.parse.urlsplit(r.get("url", "")).hostname or "") in want] or \
+               [{"url": u if "://" in u else "https://" + u} for u in want]
+    # one per cluster, origins first
+    seen, hosts = set(), []
+    def key(r):
+        tech = " ".join(r.get("tech") or []).lower() + " " + (r.get("webserver") or "").lower()
+        cdn = bool(r.get("cdn")) or bool(re.search(CDNISH, tech))
+        st = r.get("status_code") or 0
+        return (cdn, {200: 0, 401: 1, 403: 1, 302: 2, 301: 2}.get(st, 3))
+    for r in sorted(recs, key=key):
+        u = r.get("url") or ""
+        if not u: continue
+        cl = hashlib.md5(f"{r.get('title')}|{r.get('status_code')}|{int(r.get('content_length') or 0) // 64}".encode()).hexdigest()
+        if cl in seen and not hostsf: continue
+        seen.add(cl); hosts.append(r)
+    hosts = hosts[:maxh]
+    allowed = hbnet.allowed({urllib.parse.urlsplit(r["url"]).hostname for r in hosts})
+    hosts = [r for r in hosts if urllib.parse.urlsplit(r["url"]).hostname in allowed]
+    plan = []
+    for r in hosts:
+        base = re.sub(r"/+$", "", re.match(r"^(https?://[^/]+)", r["url"]).group(1))
+        hn = urllib.parse.urlsplit(base).hostname
+        tech = (" ".join(r.get("tech") or []) + " " + (r.get("webserver") or "") + " " + (r.get("title") or "")).lower()
+        checks = list(CORE)
+        if hn in (apex, "www." + apex): checks += APEX_ONLY
+        for rx, cs in BY_TECH:
+            if re.search(rx, tech): checks += cs
+        if not (r.get("cdn") or re.search(CDNISH, tech)): checks += ORIGIN_EXTRA
+        dedup = {}
+        for c in checks: dedup.setdefault(c[0], c)
+        plan.append((base, list(dedup.values())))
+    total = sum(len(c) for _, c in plan)
+    print(f"[recon-wellknown] {apex}: {len(recs)} live URLs -> {len(plan)} apps (one per cluster), {total} checks planned, budget {budget}, <= {hbnet.RPS}/s", file=sys.stderr)
+    out = os.path.join(D, "wellknown.jsonl"); os.makedirs(D, exist_ok=True)
+    hits, n = [], 0
+    with open(out, "w") as f:
+        # breadth first: the most valuable checks on every app before the long tail
+        rounds = max((len(c) for _, c in plan), default=0)
+        for i in range(rounds):
+            for base, checks in plan:
+                if i >= len(checks) or n >= budget: continue
+                path, name, cls, pts, val = checks[i]
+                n += 1
+                r = hbnet.get(base + path, max_bytes=400000)
+                if not r: continue
+                st, hd, body = r
+                ev = None
+                try: ev = val(st, hd, body)
+                except Exception: ev = None
+                if ev:
+                    rec = {"url": base + path, "host": urllib.parse.urlsplit(base).hostname, "check": name, "class": cls,
+                           "points": pts, "status": st, "evidence": red(ev, 400)}
+                    f.write(json.dumps(rec) + "\n"); f.flush(); hits.append(rec)
+                    print(f"[recon-wellknown] HIT {name:14} {base + path}  — {rec['evidence'][:120]}", file=sys.stderr)
+    hits.sort(key=lambda x: -x["points"])
+    with open(os.path.join(D, "wellknown.md"), "w") as f:
+        f.write(f"# well-known / high-signal sweep — {apex}\n\n{n} requests on {len(plan)} apps, {len(hits)} validated hits.\n\n")
+        f.write("| pts | check | url | evidence |\n|---|---|---|---|\n")
+        for h in hits: f.write(f"| {h['points']} | {h['check']} | {h['url']} | {h['evidence'].replace('|', '/')} |\n")
+    print(f"[recon-wellknown] done: {n} requests, {len(hits)} hits -> {os.path.relpath(out, HERE)}" + (" (budget reached)" if n >= budget else ""), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

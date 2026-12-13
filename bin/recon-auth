@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""
+recon-auth <apex> [--depth 2] [--account NAME] — authenticated mapping (engine phase 17).
+Most attack surface is behind login. For every test account of this program (bin/accounts) whose hosts are live in
+this apex, crawl as that account with katana THROUGH Caido, with the BB header, at the program RPS, never following
+logout/delete/state-changing links, never submitting forms. Then compare what each role can reach.
+
+  -> urls.auth.<account>.txt, auth.md (per-role endpoints, role-only endpoints = access-control leads),
+     and new URLs are appended to urls.crawl.txt / urls.txt so phases 7/8/13 mine the logged-in JS + params.
+Secrets are read from accounts.json and passed to katana directly — never printed, never logged.
+"""
+import os, re, sys, json, subprocess, shutil, importlib.util, importlib.machinery, collections
+from urllib.parse import urlsplit
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def load(n):
+    s = importlib.util.spec_from_loader("hb_" + n.replace("-", "_"), importlib.machinery.SourceFileLoader("hb_" + n.replace("-", "_"), os.path.join(ROOT, "bin", n)))
+    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+args = sys.argv[1:]
+if not args or args[0] in ("-h", "--help"): print(__doc__); sys.exit(0)
+APEX = args[0]; opt = lambda k, d: args[args.index(k) + 1] if k in args else d
+DEPTH, ONLY = int(opt("--depth", "2")), opt("--account", "")
+OUT = os.path.join(ROOT, "findings", "recon", APEX)
+c2, acc = load("c2"), load("accounts")
+PROXY = os.environ.get("CAIDO_PROXY")
+if not PROXY: sys.exit("recon-auth: CAIDO_PROXY not set — authenticated traffic must go through Caido (source env.sh)")
+KATANA = shutil.which("katana") or os.path.expanduser("~/go/bin/katana")
+if not os.path.exists(KATANA): sys.exit("recon-auth: katana missing (bin/install-recon-tools)")
+RPS = os.environ.get("HACKBOT_RPS", "2")
+DANGER = r"(logout|log-out|signout|sign-out|delete|remove|destroy|unsubscribe|deactivate|disable|revoke|cancel|purge|reset|terminate|shutdown|restart|wipe|drop|approve|reject|confirm|pay|checkout|transfer|send|invite|close)"
+prog = c2.default_program()
+accounts = [a for a in acc.for_program(prog) if not ONLY or a["name"] == ONLY]
+if not accounts: print(f"recon-auth: no accounts for program {prog} (bin/accounts) — skipped"); sys.exit(0)
+live = [l.strip() for l in open(os.path.join(OUT, "live.txt"))] if os.path.exists(os.path.join(OUT, "live.txt")) else []
+def scope_ok(urls):
+    hosts = sorted({urlsplit(u).hostname for u in urls if urlsplit(u).hostname})
+    r = subprocess.run([os.path.join(ROOT, "bin", "scope-check"), "-"], input="\n".join(hosts), capture_output=True, text=True)
+    ok = {l.split()[1] for l in r.stdout.splitlines() if l.startswith("ALLOW")}
+    return [u for u in urls if urlsplit(u).hostname in ok]
+seen = {}
+for a in accounts:
+    starts = scope_ok([u for u in live if acc.matches(a, (urlsplit(u).hostname or "").lower())])
+    hdr = {k: v for k, v in (a.get("headers") or {}).items() if v and "PASTE" not in v}
+    if not starts or not hdr:
+        print(f"recon-auth: {a['name']}: {'no live host matches its hosts' if not starts else 'no auth headers set'} — skipped"); continue
+    lst = os.path.join(OUT, "raw", f"auth.{a['name']}.start"); open(lst, "w").write("\n".join(starts) + "\n")
+    cmd = [KATANA, "-list", lst, "-d", str(DEPTH), "-jc", "-fs", "fqdn", "-silent", "-rl", str(RPS), "-proxy", "http://" + PROXY,
+           "-cos", DANGER, "-ef", "png,jpg,jpeg,gif,svg,woff,woff2,ttf,ico,css,mp4,mp3"]
+    bb = os.environ.get("HACKBOT_BB_HEADER")
+    if bb: cmd += ["-H", bb]
+    for k, v in hdr.items(): cmd += ["-H", f"{k}: {v}"]
+    print(f"recon-auth: crawling as {a['name']} ({a.get('role','?')}) on {len(starts)} host(s), depth {DEPTH}, {RPS} rps")
+    try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    except subprocess.TimeoutExpired as e: r = e; r.stdout = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+    urls = sorted(set(scope_ok([u.strip() for u in (r.stdout or "").splitlines() if u.strip().startswith("http")])))
+    open(os.path.join(OUT, f"urls.auth.{a['name']}.txt"), "w").write("\n".join(urls) + ("\n" if urls else ""))
+    seen[a["name"]] = (a.get("role", "?"), set(urls))
+    print(f"recon-auth: {a['name']}: {len(urls)} URLs")
+if not seen: sys.exit(0)
+norm = lambda u: re.sub(r"/\d+(?=/|$)", "/{id}", re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27,}", "{uuid}", urlsplit(u).path))
+unauth = {norm(u) for f in ("urls.crawl.txt", "urls.txt") if os.path.exists(os.path.join(OUT, f))
+          for u in open(os.path.join(OUT, f), encoding="utf-8", errors="replace")}
+L = [f"# Authenticated mapping — {APEX}", ""]
+paths = {n: {norm(u) for u in us} for n, (_, us) in seen.items()}
+for n, (role, us) in seen.items():
+    newp = paths[n] - unauth
+    L.append(f"## {n} ({role}) — {len(us)} URLs, {len(newp)} paths not seen without login")
+    if len(us) <= 3: L.append("- **almost nothing crawled — session expired or the app is a SPA (map it with the browser instead)**")
+    others = set().union(*[paths[m] for m in paths if m != n]) if len(paths) > 1 else set()
+    only = sorted(paths[n] - others - unauth) if others else []
+    if only: L.append(f"- reachable ONLY as {n}: " + ", ".join(f"`{p}`" for p in only[:40]) + "  ← access-control test material (can another role call these?)")
+    L += [f"- `{p}`" for p in sorted(newp)[:60]]; L.append("")
+open(os.path.join(OUT, "auth.md"), "w").write("\n".join(L))
+allnew = sorted(set().union(*[us for _, us in seen.values()]))
+for f in ("urls.crawl.txt", "urls.txt"):
+    fp = os.path.join(OUT, f); old = set(open(fp).read().split()) if os.path.exists(fp) else set()
+    with open(fp, "a") as fh:
+        for u in allnew:
+            if u not in old: fh.write(u + "\n")
+print(f"recon-auth: {len(allnew)} authenticated URLs merged; per-role view -> findings/recon/{APEX}/auth.md")

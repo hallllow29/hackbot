@@ -10,19 +10,18 @@ every report.
 
 ```mermaid
 flowchart LR
+    H[you] <--> HN[harness]
+    HN -- per apex --> R[recon-agent]
+    HN -- XSS surface / leads --> X[xss-agent]
     S[scope.yaml] --> G{scope-check}
-    T[targets] --> G
-    G -- DENY --> X[skip]
-    G -- ALLOW --> R[recon-agent]
-    R --> KB[(knowledge base)]
-    KB --> E[exploit-agent]
-    E -- candidate --> V[validator-agent]
-    V -- REJECT --> KB
-    V -- PROMOTE --> KB
-    KB --> D[report draft]
-    D --> H[human review & submit]
-    E -. all traffic .-> C[Caido proxy]
-    V -. all traffic .-> C
+    R --> G
+    X --> G
+    G -- ALLOW --> C[Caido proxy] --> T[targets]
+    R -- leads, priorities --> KB[(knowledge base)]
+    X -- candidates --> KB
+    KB --> HN
+    HN -- other bug classes: KB leads --> H
+    R & X -. live .-> D[dashboard :5000]
 ```
 
 ## Why
@@ -44,7 +43,7 @@ those two failure modes:
 |---|---|
 | **Scope gate** | `bin/scope-check`: default-deny, glob matching, `out_of_scope` always wins. Called by every wrapper, agent and prompt. |
 | **Proxied traffic** | `bin/caido send` scope-checks, rate-limits and routes every request through Caido, so the whole hunt is in history and replayable. |
-| **Agent graph** | `recon-agent` per target, `exploit-agent` per lead, `validator-agent` per candidate, running in parallel. |
+| **Agent graph** | A `harness` orchestrator (the main session) routes every task to exactly one specialist: `recon-agent` per target, `xss-agent` per XSS surface — in parallel. More specialists are parked in `parked/`. |
 | **Knowledge base** | `bin/kb`: JSONL store of findings with OWASP class, CVSS v3.1 vector and auto-computed base score. |
 | **Adversarial validation** | `bin/validate`: reproduces each candidate twice from a fresh context; only survivors become `validated`. |
 | **Model tiering** | `bin/worker`: mechanical work (ranking, report drafting) goes to a cheap model via opencode; reasoning stays on Claude. |
@@ -59,6 +58,7 @@ those two failure modes:
 | **Disclosed-report learning** | `bin/library` distills publicly disclosed reports/writeups into technique cards and matches them to a target's fingerprints — so when a target looks like a known writeup, the bot already knows what to try. |
 | **Strix wrapper** | `bin/strix-safe` puts the scope gate, a USD budget and a turn cap in front of Strix. |
 | **Dashboard** | `bin/viewer` serves a live view of the knowledge base on `127.0.0.1`. |
+| **Mission control** | Docker web app on `127.0.0.1:5000` (`bin/mission-control up`): every agent live (what it runs, on which target), every finding (lead → reported), every program's subdomains, screenshots, stack and must-see hosts. |
 
 ## Safety model
 
@@ -158,14 +158,23 @@ kb stats
 
 ## Agents and skills
 
+Every agent does exactly one thing. The active team is three agents: `hackbot` (= `claude --agent harness`) starts the **harness** as your main
+session: it plans per program, talks to you, and routes work by bug class — it never sends traffic to a target
+itself. Each specialist preloads only its own skills (`skills:` in its frontmatter).
+
 | Agent | Model | Role |
 |---|---|---|
+| `harness` | Opus | **Orchestrator (main session).** Starts every session with `bin/brief` (state + ranked next moves), proposes ≤3 moves, briefs specialists in a fixed format (target, context, dead ends, accounts, RPS budget), parses their HANDOFF block, desk-checks candidates with `bin/review`, hands you reproduction cards, keeps `knowledge/<program>.md` (incl. *Next session*). Max 2 specialists in parallel, rate budget split between them. Never sends target traffic. |
 | `recon-agent` | Sonnet | **The only recon agent.** Holds the full reconnaissance & enumeration methodology inline (not as a shared skill, so no other agent loads it) and drives `bin/full-recon`: horizontal roots, passive + brute + permutation DNS, takeovers, ports (opt-in), HTTP fingerprinting, URLs, JS, params, nuclei. Hands ranked leads to the KB. |
-| `xss-agent` | Opus | **XSS specialist.** Private 14-chapter library (contexts, DOM/postMessage/CSPT/clobbering/prototype pollution, CSP bypass, sanitizers & mXSS + DOMPurify bypass history, WAF evasion, obscure vectors, XS-Leaks, script gadgets per framework, scriptless CSS/dangling-markup exfil, 2023–2026 research, impact/ATO). Uses `bin/xss-probe` (reflection context mapper), `bin/dom-xss-scan` (DOM Invader-style sink hooking in Chrome) and `bin/xss-gadgets` (offline query engine over ~2,200 vectors: events, payloads by blocked chars, CSP analyser + allowlisted-host gadgets, AngularJS/Vue by version, prototype-pollution gadgets, script gadgets, XS-Leaks; corpus fetched by `bin/xss-corpus`, gitignored). Proves in the browser, writes candidates. |
-| `exploit-agent` | Opus | Takes one lead and tests one hypothesis at a time, non-destructively, through the proxy. |
-| `validator-agent` | Opus | Reproduces a candidate from scratch and tries to prove it is a false positive. Uses the browser for XSS/DOM proof. |
+| `xss-agent` | Opus | **XSS specialist.** Private 14-chapter library (contexts, DOM/postMessage/CSPT/clobbering/prototype pollution, CSP bypass, sanitizers & mXSS + DOMPurify bypass history, WAF evasion, obscure vectors, XS-Leaks, script gadgets per framework, scriptless CSS/dangling-markup exfil, 2023–2026 research, impact/ATO). Uses `bin/xss-probe` (reflection context mapper) → `bin/xss-craft` (ranked payloads for the exact context + surviving chars + CSP), `bin/dom-xss-scan` (DOM Invader-style sink hooking in Chrome + library/CSP fingerprint, prototype-pollution source and CSPT detection) and `bin/xss-gadgets` (offline query engine over ~2,200 vectors: events, payloads by blocked chars, CSP analyser + allowlisted-host gadgets, AngularJS/Vue by version, prototype-pollution gadgets, script gadgets, XS-Leaks; corpus fetched by `bin/xss-corpus`, gitignored). Proves in the browser, writes candidates. |
 
-The `validator-agent` also builds a triager-ready PoC (`bin/poc`) on every promotion.
+Parked for later (not loaded): access-control, auth, injection, ssrf, logic, chain and validator agents — see
+`parked/README.md`. Until they return, the harness records those leads in the KB for you, and you reproduce candidates.
+
+**Talking to the harness** — plain language works, plus slash commands (`.claude/commands/`):
+`/brief [program]` situation + plan · `/next [what]` do the next best move · `/recon <apex>` · `/xss <host|apex|F-ids>` ·
+`/review [F-id]` reproduction cards · `/program <slug>` switch program · `/wrap` save memory and end.
+From the shell: `hackbot brief`, `hackbot program [use <slug>]`, `hackbot review [F-id]`, `hackbot reports …`.
 
 **Recon skills**
 
@@ -176,67 +185,151 @@ The `validator-agent` also builds a triager-ready PoC (`bin/poc`) on every promo
 | `api-recon` | REST/OpenAPI/Swagger, GraphQL introspection + field mining, gRPC, Postman. |
 | `content-discovery` | Hidden paths, parameters, vhosts, backups and debug surfaces. |
 | `js-analysis` | Mines client-side JavaScript for endpoints, parameters and secrets. |
-| `protocol-analysis` | Protobuf/gRPC, WebSockets, JWT/JWS/JWE, SAML, serialized blobs, MessagePack. |
 
-**Exploit skills**
-
-| Skill | Purpose |
-|---|---|
-| `access-control` | IDOR/BOLA, function-level authz, privilege escalation, tenant isolation. |
-| `injection` | SQL/NoSQL, command, SSTI, XSS, XXE, CRLF/header. |
-| `ssrf-cloud` | SSRF, cloud metadata (IMDS), internal access and cloud misconfig. |
-| `auth-attacks` | Login, reset, MFA, JWT, session and OAuth/SSO flaws. |
-| `business-logic` | Race conditions, value tampering, workflow/limit bypass. |
-| `chaining` | Combine findings into a higher-impact chain (where the big payouts are). |
-
-**Support skills**
+**Support skills** (exploit-class skills are parked in `parked/skills/`)
 
 | Skill | Purpose |
 |---|---|
 | `caido-mode` | Send and replay through the proxy: baseline first, then tamper. |
-| `validator` | The checklist a candidate must pass before promotion. |
-| `poc-writer` | Complete a cross-platform, credential-safe PoC for a validated finding. |
 | `program-memory` | Read and maintain `knowledge/<program>.md`; dedup before resubmitting. |
 | `disclosed-learning` | Distil disclosed reports into technique cards; match them to the target's stack. |
-| `hacking` | Legacy one-hypothesis methodology (superseded by the exploit specialists). |
+| `hacking` | Bug-class methodology the harness uses to classify leads. |
 
 Persistence is governed by `prompts/persistence.md`: the hunt never stops on its
 own — it works the (endpoint × bug-class) matrix until you say stop.
 
+## Mission control (dashboard, 127.0.0.1:5000)
+
+```bash
+hackbot dashboard             # start it if needed + open the browser   (= bin/mission-control open)
+bin/mission-control install   # ONE TIME: starts on login/boot + "Hackbot Dashboard" in the app menu
+bin/mission-control status|logs|restart|down|url|uninstall
+bin/mission-control local     # same app without a container
+```
+Works with Docker or rootless Podman (`docker` CLI → Podman socket). Localhost only, read-only container,
+`restart: always` + init, so it stops cleanly and comes back after a reboot.
+
+- **Overview** (home): stat strip (agents working, live hosts, must-see, candidates, leads), who is working now and
+  what they're doing in plain English, **Needs your attention** (candidates to reproduce, agents waiting on you or
+  stalled, leads with no specialist, must-see hosts, programs without recon, recent failures), an actions-per-15-min
+  chart per agent, and the key moments (prompts, agent starts/finishes, findings, priorities, failures).
+- **Activity**: one entry per agent run; each run reads as a story ("Ran the full recon pipeline on x", "Marked y as
+  must-see", "Failed: …"), file reads grouped, child runs linked from the harness, Result box at the end. Click any
+  line for the exact (secret-redacted) input/output; "Raw log" shows every event.
+- **Programs**: the program list comes from `scopes/*.scope.yaml` (one file per program). Every agent action is
+  linked to a program by matching the hosts it touches against those scopes; an agent keeps that program for the
+  rest of its run. The switcher in the top bar filters every page to one program.
+- **Agents**: every specialist in `.claude/agents/` with its model, the skills it uses, its knowledge library (click a
+  chapter to read it), tools, commands, what it is doing right now and its recent runs.
+- **Reset**: `bin/mission-control reset` archives the dashboard database to `findings/c2/archive/` and starts fresh.
+- **Findings**: the KB as a pipeline board (lead → candidate → validated → reported) with severity/CVSS, plus a viewer
+  for everything in `findings/candidates|validated|reports|evidence|handoff`.
+- **Programs**: per bug bounty program — subdomains, screenshots, stack, must-see board, recon coverage, recon findings,
+  and the agent actions on that program (see "Recon C2" below).
+- **How agents report**: Claude Code hooks in `.claude/settings.json` run `bin/c2-hook` (async, never blocks) on every
+  tool call, including inside subagents. Tokens, cookies, passwords, JWTs and API keys are redacted before storage; file
+  bodies are never sent. If the container is down, events are spooled to `findings/c2/spool.jsonl` and replayed later.
+  Turn it off per session with `HACKBOT_TELEMETRY=0`.
+- **Container hardening**: published on 127.0.0.1 only, read-only root FS, all capabilities dropped, no-new-privileges,
+  your code and findings mounted read-only (only `findings/c2/` is writable), no tools and no target traffic inside.
+  Works with rootless Docker.
+
+## Recon C2 (127.0.0.1:5000)
+
+```bash
+bin/c2 serve --open                 # dashboard: http://127.0.0.1:5000/
+bin/full-recon acme.com --program acme-h1    # recon reports progress + pushes hosts/screenshots automatically
+bin/c2 push acme.com --program acme-h1       # (re)ingest a recon run by hand — also legacy findings/recon/<apex>.jsonl
+bin/c2 priority api.acme.com must-see --reason "Swagger, unauth" --class "access control"
+bin/c2 must-see                     # the agent's + auto priority list, in the terminal
+```
+
+- **Split by program**: sidebar per bug bounty program (`--program`, `$HACKBOT_PROGRAM`, or scope.yaml `program:`),
+  with live/host counts, must-see/high/new badges and a pulse while recon runs.
+- **Tabs**: Overview (KPIs, priority strip, stack, activity) · Must-see (big screenshot cards with the agent's reason
+  and bug class) · Hosts (screenshot grid or table; filter by tier, status, tech, apex, new, search) · Stack (tech,
+  web servers, CDN/WAF, status codes) · Coverage (methodology steps A–L per apex: done / skipped + why / blocked) ·
+  Findings (takeovers, nuclei, 401/403, JS endpoints, secrets scan, TLS SAN names, param buckets) · Activity.
+- **Priority**: an auto score with visible reasons (non-prod/admin/devops names, tooling or debug titles, API docs,
+  401/403, odd ports, takeover, nuclei, login form, NEW since last run, minus CDN/static and duplicate clusters).
+  The agent's (or your) classification always wins. Click a host to re-tier it or add notes.
+- **Recon intel phases** (run by full-recon after the screenshots and JS phases):
+  - **12 exposed files**: `bin/recon-wellknown` checks every app cluster for `.git`, `.env`, OpenAPI/Swagger,
+    GraphQL, actuator, OIDC, app links and stack-specific debug paths. A hit counts only when the content
+    matches (no soft-404 noise), and `.env` hits store variable names only.
+  - **13 source maps**: `bin/js-sourcemaps` rebuilds the original front-end source into `js/src/` and mines it
+    for routes (including unlinked admin pages), endpoints, env var names, internal hosts, developer comments,
+    client-side authz checks and cloud buckets.
+  - **14 diff + profiles**: `bin/recon-diff` compares this run with the last one (new hosts, changed stacks,
+    redeployed JS); `bin/recon-profile` writes one card per app (`profiles.md`), where the agent adds its
+    attack hypotheses.
+  - All of it lands on the dashboard: host scores, the host panel, and the "What changed / App profiles /
+    Exposed files / Source maps intel" tabs.
+- **Screenshots**: `bin/recon-screens <apex>` (full-recon phase 11) screenshots every live service with **gowitness**
+  through Caido (BB header, ≤4 threads). Hosts whose redirect leaves scope never go to gowitness (it follows redirects);
+  they go to `bin/recon-shots`, headless Chrome through Caido. Out-of-scope hosts
+  under the target, including redirects to them, are blocked; the bug-bounty header is added only to in-scope
+  requests; ≤ `$HACKBOT_RPS` page loads/s.
+- **Recon report**: the default tab of every program page — pipeline per phase with counts, what changed, hosts to
+  look at first (with the agent's reasons), exposures/takeovers, the screenshot gallery, technology, coverage A–L
+  with notes, and every subdomain.
+- **Safety**: data stays in `findings/c2/` (gitignored). The server binds 127.0.0.1, rejects foreign `Host` headers,
+  needs a token for writes, and renders target-controlled text escaped under a strict CSP (a hostile page title
+  can't XSS you).
+
+## Local XSS lab (benchmark)
+
+`labs/xss/` is a deliberately vulnerable app with 47 cases, served on **127.0.0.1 only**. It covers
+reflected contexts, filters and WAFs, CSP bypasses, DOM sources and sinks, prototype pollution,
+client-side path traversal (CSPT), stored XSS, and 9 "underground" cases (u01–u09: charset, parser-state, mXSS, CSP-directive injection tricks). Each case has a reference solution.
+
+```bash
+labs/xss/run                 # self-test every case, then score the automated pipeline
+labs/xss/run --only r13,d04  # a subset
+labs/xss/run --serve         # just start the lab for manual practice
+```
+
+The tools run from a sandbox copy of `bin/` whose scope is `127.0.0.1` only, so your real
+`scope.yaml` is never touched. Traffic goes through a stand-in proxy that forwards to the lab
+only and checks that every request carries the hackbot header. "Exploited" counts only when
+headless Chrome actually fires a dialog. Results go to `labs/xss/results/last-run.md`
+(gitignored). Re-run it after changing any XSS tool or chapter; a drop in the score means a
+regression.
+
 ## Layout
 
 ```
-bin/
-  scope-check     default-deny scope gate (Python, no dependencies)
-  caido           proxy send / GraphQL / history, scope-checked and rate-limited
-  kb              knowledge base + CVSS v3.1 calculator
-  recon           enumeration and ranking for one apex
-  osint           crt.sh + Wayback passive recon, scope-filtered
-  secrets         trufflehog + regex secrets scanner
-  monitor         asset-diff monitoring (be first to new surface)
-  library         technique corpus from disclosed reports (ingest / match)
-  autonomous      gated hunt runner
-  validate        adversarial validator runner
-  poc             triager-ready PoC package builder
-  report          report drafting for validated findings
-  exploit         guarded PoC runner
-  worker          routes tasks to the cheap or smart model tier
-  strix-safe      Strix behind the scope gate
-  viewer, status  dashboard and terminal summary
-  hackbot-panes   tmux four-pane cockpit
-.claude/
-  agents/         recon, exploit and validator subagents
-  skills/         recon/deep-recon/api-recon/content-discovery/js-analysis/protocol-analysis,
-                  access-control/injection/ssrf-cloud/auth-attacks/business-logic/chaining,
-                  caido-mode/validator/poc-writer/program-memory/hacking
-  settings.json   tool allow/deny list
-prompts/          headless prompts: playbook (full methodology), hunt, validate, persistence
-knowledge/        per-program memory (_TEMPLATE.md) + library/ (56 built-in technique cards + disclosed-report cards)
-exploits/         PoC scripts (_template.py to start from)
-poc/              generated triager-ready PoC packages (git-ignored)
-findings/         kb.jsonl, candidates/, validated/, reports/, osint/, secrets/, dashboard/  (git-ignored)
-scope.yaml        authoritative scope (git-ignored; see scope.example.yaml)
-env.sh            local config and secrets (git-ignored; see env.example.sh)
+hackbot/
+├── README.md, hackbot.rc      start here · `hackbot` (harness) · `hackbot dashboard` (opens the web UI)
+├── scope.yaml                 ACTIVE program scope (git-ignored; template: scope.example.yaml)
+├── env.sh                     your config + API keys: CAIDO_PROXY, SHODAN_API_KEY, PDCP_API_KEY… (git-ignored; template: env.example.sh)
+│
+├── .claude/                   what Claude Code loads
+│   ├── agents/                ACTIVE team: harness (orchestrator) · recon-agent · xss-agent
+│   ├── agent-data/            each agent's private knowledge library (recon 00–10, xss 00–14)
+│   ├── skills/                skills the active agents use (recon, deep-recon, api-recon, content-discovery,
+│   │                          js-analysis, caido-mode, hacking, program-memory, disclosed-learning)
+│   └── settings.json          permissions + live-dashboard hooks
+├── parked/                    agents & skills for later (auth, access-control, injection, ssrf, logic, chain,
+│                              validator) — not loaded; see parked/README.md to bring one back
+│
+├── bin/                       every command (grouped index: bin/README.md)
+├── mission-control/           the dashboard container (Dockerfile + compose) — run via `hackbot dashboard`
+├── labs/xss/                  local XSS benchmark lab
+│
+├── scopes/                    one <program>.scope.yaml per program (= the dashboard's program list)
+│   └── sources/               original scope exports/PDFs from the platforms
+├── knowledge/                 per-program memory (<program>.md, private) + technique library cards
+├── findings/                  everything a hunt produces (git-ignored)
+│   ├── recon/<apex>/          full recon per target: subdomains, http, shots/, js/, intel.md, deep.md, summary.md…
+│   ├── kb.jsonl               the knowledge base (all leads/candidates/findings)
+│   ├── candidates/ validated/ reports/ evidence/   BB report pipeline
+│   ├── c2/                    dashboard database (+ archive/ of resets)
+│   └── dashboard/c2.html      the web UI
+├── exploits/, poc/            PoC scripts and generated triager-ready PoC packages
+├── prompts/                   headless prompts (playbook, hunt, validate, persistence)
+├── targets/, logs/            per-run state used by bin/autonomous / bin/status
+└── archive/                   old cleared data (private, git-ignored)
 ```
 
 ## Credits

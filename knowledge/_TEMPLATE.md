@@ -19,3 +19,9 @@
 
 ## Reported (dedup guard — don't resubmit)
 - 
+
+## Next session (the harness rewrites this at every wrap-up)
+- 
+
+## Session log (one line per session: date — what happened)
+- 

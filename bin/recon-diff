@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""recon-diff <apex> [--no-snapshot] [--json]
+
+Snapshot this recon run and diff it against the previous one (offline — reads files only).
+  snapshot -> findings/recon/<apex>/history/<UTC time>/snapshot.json
+  diff     -> findings/recon/<apex>/diff.md + diff.json  (also printed)
+Compares: resolved names, live web services, HTTP fingerprint per URL (status / title / stack / server),
+JS bundles (by content hash — a changed bundle = a new deploy), endpoints (crawl + JS + recovered source),
+routes, well-known hits, takeover candidates, nuclei hits, open ports.
+New and changed assets are the highest-value output of a refresh: least tested, freshest code.
+"""
+import glob, hashlib, json, os, re, sys, time
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def lines(p):
+    try: return {l.strip() for l in open(p, errors="replace") if l.strip()}
+    except OSError: return set()
+
+
+def jl(p):
+    out = []
+    try:
+        for l in open(p, errors="replace"):
+            try: out.append(json.loads(l))
+            except ValueError: pass
+    except OSError: pass
+    return out
+
+
+def snapshot(D):
+    s = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    s["resolved"] = sorted(lines(f"{D}/resolved.txt"))
+    s["live"] = sorted(lines(f"{D}/live.txt"))
+    s["fp"] = {r["url"]: f"{r.get('status_code', '')}|{(r.get('title') or '')[:80]}|{','.join(sorted(r.get('tech') or []))}|{r.get('webserver', '')}"
+               for r in jl(f"{D}/http.jsonl") if r.get("url")}
+    js = {}
+    for l in lines(f"{D}/js/index.tsv"):
+        fn, _, u = l.partition("\t")
+        p = f"{D}/js/{fn}"
+        if os.path.isfile(p): js[re.sub(r"\?.*$", "", u)] = hashlib.md5(open(p, "rb").read()).hexdigest()[:12]
+    s["js"] = js
+    s["endpoints"] = sorted(lines(f"{D}/js.endpoints.txt") | lines(f"{D}/js.src.endpoints.txt"))
+    s["routes"] = sorted(lines(f"{D}/js.src.routes.txt"))
+    s["wellknown"] = sorted(f"{r.get('check')}|{r.get('url')}" for r in jl(f"{D}/wellknown.jsonl"))
+    s["takeovers"] = sorted(l.split()[0] for l in lines(f"{D}/takeover.candidates.txt") if l.split())
+    s["nuclei"] = sorted(f"{r.get('template-id')}|{r.get('matched-at')}" for r in jl(f"{D}/nuclei.jsonl"))
+    s["ports"] = sorted(lines(f"{D}/ports.txt"))
+    return s
+
+
+def diff(old, new):
+    d = {"from": old["ts"], "to": new["ts"]}
+    for k in ("resolved", "live", "endpoints", "routes", "wellknown", "takeovers", "nuclei", "ports"):
+        o, n = set(old.get(k, [])), set(new.get(k, []))
+        d[k] = {"new": sorted(n - o), "gone": sorted(o - n)}
+    o, n = old.get("fp", {}), new.get("fp", {})
+    d["changed"] = [{"url": u, "was": o[u], "now": n[u]} for u in sorted(set(o) & set(n)) if o[u] != n[u]]
+    o, n = old.get("js", {}), new.get("js", {})
+    d["js"] = {"new": sorted(set(n) - set(o)), "gone": sorted(set(o) - set(n)),
+               "changed": sorted(u for u in set(o) & set(n) if o[u] != n[u])}
+    return d
+
+
+def md(apex, d):
+    L = [f"# recon diff — {apex}", f"{d['from']} → {d['to']}", ""]
+    def sec(title, items, cap=60):
+        if not items: return
+        L.append(f"## {title} ({len(items)})")
+        L.extend(f"- {x}" for x in items[:cap])
+        if len(items) > cap: L.append(f"- … +{len(items) - cap} more (diff.json)")
+        L.append("")
+    sec("NEW live web services — test these first", d["live"]["new"])
+    sec("NEW names (resolving)", d["resolved"]["new"])
+    sec("Changed fingerprints (status|title|stack|server)", [f"{c['url']}: {c['was']}  →  {c['now']}" for c in d["changed"]])
+    sec("NEW well-known / exposure hits", d["wellknown"]["new"])
+    sec("NEW takeover candidates", d["takeovers"]["new"])
+    sec("NEW nuclei hits", d["nuclei"]["new"])
+    sec("NEW open ports", d["ports"]["new"])
+    sec("Changed JS bundles (new deploy — re-read them)", d["js"]["changed"])
+    sec("NEW JS bundles", d["js"]["new"])
+    sec("NEW routes", d["routes"]["new"])
+    sec("NEW endpoints", d["endpoints"]["new"], 120)
+    sec("Gone live services", d["live"]["gone"])
+    if len(L) == 3: L.append("_no changes since the previous run_")
+    return "\n".join(L) + "\n"
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    apex = a[0].lower(); D = os.path.join(HERE, "findings", "recon", apex)
+    if not os.path.isdir(D): sys.exit(f"recon-diff: no findings/recon/{apex}/")
+    new = snapshot(D)
+    hist = sorted(glob.glob(os.path.join(D, "history", "*", "snapshot.json")))
+    if "--no-snapshot" not in a:
+        h = os.path.join(D, "history", new["ts"].replace(":", "")); os.makedirs(h, exist_ok=True)
+        json.dump(new, open(os.path.join(h, "snapshot.json"), "w"))
+    if not hist:
+        print(f"[recon-diff] {apex}: baseline snapshot saved (first run — nothing to compare)", file=sys.stderr)
+        json.dump({"baseline": True}, open(os.path.join(D, "diff.json"), "w")); open(os.path.join(D, "diff.md"), "w").write(f"# recon diff — {apex}\n\nbaseline run.\n")
+        return
+    d = diff(json.load(open(hist[-1])), new)
+    json.dump(d, open(os.path.join(D, "diff.json"), "w"), indent=1)
+    text = md(apex, d); open(os.path.join(D, "diff.md"), "w").write(text)
+    if "--json" in a: print(json.dumps(d)); return
+    print(text)
+    print(f"[recon-diff] {apex}: +{len(d['live']['new'])} live, +{len(d['resolved']['new'])} names, {len(d['changed'])} changed, "
+          f"{len(d['js']['changed'])} changed bundles, +{len(d['endpoints']['new'])} endpoints, +{len(d['wellknown']['new'])} exposures", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

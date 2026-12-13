@@ -20,7 +20,16 @@ bin/dom-xss-scan -f findings/recon/<apex>/live.txt --max 40
 bin/dom-xss-scan "https://app.acme.com/#/dashboard" --headful        # watch it
 jq -c 'select(.kind=="SINK-HIT")' findings/xss/dom.jsonl
 jq -c 'select(.kind=="message-listener" and .checksOrigin==false)' findings/xss/dom.jsonl
+jq -c 'select(.kind=="FINGERPRINT") | {target, libs, csp, next}' findings/xss/dom.jsonl   # run every "next" command
+jq -c 'select(.kind=="PP-SOURCE")' findings/xss/dom.jsonl        # prototype pollution source -> chapter 11 B
+jq -c 'select(.kind=="CSPT-CANDIDATE")' findings/xss/dom.jsonl   # canary in a fetch/XHR PATH -> chapter 13 F
 ```
+Record kinds: `FINGERPRINT` (library versions, CSP, COOP, XFO, scripts, plus the exact
+`xss-gadgets` commands to run next), `SINK-HIT`, `CSPT-CANDIDATE`, `REQUEST-SINK` (canary in a
+request query / WebSocket / beacon), `STATE-WRITE` (canary stored in localStorage/cookie/history
+→ a second-order DOM source: reload and see where it's read), `PP-SOURCE` (which syntax
+polluted `Object.prototype`, in query or hash), `message-listener`.
+Sources also include an in-page `hashchange` (SPA routers). `--no-pp` skips the 3 pollution loads.
 Sources: query params, hash (`#x`, `#/x`), window.name, referrer, postMessage (3 shapes).
 Hooks: innerHTML/outerHTML/insertAdjacentHTML/document.write/createContextualFragment/
 setHTMLUnsafe/eval/Function/setTimeout(string)/script.src/text/textContent/iframe src+srcdoc/
@@ -28,6 +37,19 @@ a.href/form.action/location.assign/replace/window.open/setAttribute(on*,href,src
 Each hit shows the value as it arrived (so you see which chars survived) and the stack.
 Limitations: it doesn't log in (run it on the authenticated pages via Playwright MCP
 manually, see below), and it doesn't follow SPA clicks. Re-run it per interesting route.
+
+## 1b. From reflection to payload — bin/xss-craft (offline)
+```bash
+bin/xss-craft --only LIKELY --top 8                 # every LIKELY record in findings/xss/probe.jsonl
+bin/xss-craft -f findings/xss/probe.jsonl --top 5   # everything
+bin/xss-craft --context 'attr-double:value@input' --survive '"=()' --url '<url>' --param q
+bin/xss-craft --context js-string-single --survive "'\\" --encoded '<>()`'
+```
+For each reflection: CSP verdict + allowlisted-host gadgets (from `csp_raw`), then curated
+breakouts for the EXACT context, ranked `OK` (every needed char survived) / `UNTESTED` (needs
+chars xss-probe doesn't test: & # : % [ ] !) with payloads that need encoded chars dropped,
+then matching corpus vectors — each with a ready test URL. Open the top OK one in the
+Playwright browser first; walk down the list; stop at the first dialog.
 
 ## 2b. Query the corpus — bin/xss-gadgets (offline; corpus via bin/xss-corpus)
 ```bash
@@ -78,3 +100,11 @@ contexts. Record `unique-id → field/endpoint` in the KB notes.
 `urls.crawl.txt`, `endpoints.jsonl` (live endpoints with content-types), `js.endpoints*.txt`,
 `tech.txt` (framework versions → chapters 03/05), `js/` (downloaded JS: grep for sinks
 `innerHTML|outerHTML|insertAdjacentHTML|document.write|eval\(|new Function|\.html\(|dangerouslySetInnerHTML|v-html|bypassSecurityTrust|addEventListener\(.message`).
+
+## 8. Local lab — regression and practice (localhost only)
+`labs/xss/run` scores the whole pipeline (probe → craft → verify, scan → craft --dom → verify)
+on 47 planted cases (incl. u01–u09 underground, chapter 14) in a sandbox scoped to 127.0.0.1, with a stand-in proxy. Run it after ANY
+change to these tools; a lower score than `labs/xss/results/last-run.md` means a regression.
+`labs/xss/run --serve` starts the lab for practising agent-tier cases by hand (CSP self+JSONP,
+nonce without base-uri, strict-dynamic gadget, upper-casing, CSPT, stored). Lab-verified facts
+that differ from the cheat sheets are marked "lab-verified" in chapter 13 and listed in chapter 14 §0.

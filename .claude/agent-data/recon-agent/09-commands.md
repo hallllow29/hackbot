@@ -60,3 +60,44 @@ nuclei -l live.txt -proxy "$P" -H "$H" -rl "$R" -tags exposure,misconfig,takeove
 bin/kb add --target <host> --url <url> --title "<lead>" --class "<bug-class>" --status lead --notes "<evidence>"
 bin/library match <tech...>
 ```
+
+
+## C2 dashboard & screenshots (127.0.0.1:5000)
+```bash
+bin/c2 serve --open                                   # human's dashboard, split by program
+export HACKBOT_PROGRAM=<program-slug>                 # once per engagement (same slug as knowledge/<program>.md)
+bin/c2 step <apex> <A..L> running|done|skipped|blocked --note "…"   # coverage: EVERY step, every apex
+bin/c2 event <apex> "msg" --kind info|warn|lead
+bin/recon-shots <apex> [--max N] [--force] [--in urls.txt]          # screenshots via Caido, scope-gated
+bin/c2 push <apex>                                    # ingest findings/recon/<apex>/ (auto after shots + at end)
+bin/c2 priority <host[:port]> must-see|high|normal|low|ignore --reason "…" --class "…"
+bin/c2 note <host> "…" ;  bin/c2 must-see [--json] ;  bin/c2 programs
+```
+
+## Recon intel tools (engine phases 12–14; run standalone after adding data)
+```bash
+bin/recon-wellknown <apex> [--max-hosts 150] [--budget 2500] [--hosts file]   # exposed-file sweep, content-validated (proxy, scope, RPS)
+bin/js-sourcemaps   <apex> [--no-guess] [--max-guess 150] [--keep-vendor]     # source maps -> js/src/, routes/env/hosts/notes/authz
+bin/recon-keys                                                                # which data sources are active (never prints values)
+bin/recon-intel     <apex> [--max-ips 1500] [--favicons 6] [--no-shodan|--no-censys|--no-urlscan|--no-internetdb]  # phase 16: Shodan/Censys/urlscan, no target traffic
+bin/recon-deep      <apex> [--only chunks,history,dns] [--max-chunks 300] [--history-hosts 8] [--walk]  # phase 15: hidden chunks, removed endpoints, SaaS/SRV/NSEC, private-IP names
+bin/recon-screens   <apex> [--force] [--tool auto|gowitness|playwright]       # phase 11: gowitness via Caido, out-of-scope redirects -> recon-shots
+bin/recon-diff      <apex> [--no-snapshot] [--json]                           # offline: snapshot + diff vs previous run -> diff.md
+bin/recon-profile   <apex> [--top 40]                                         # offline: one card per app -> profiles.md
+bin/full-recon <apex> --phases 12,13,14 --force                               # re-run only the intel phases
+```
+All network tools share `bin/hbnet.py`: scope-check (default-deny), Caido only (refuse without `$CAIDO_PROXY`),
+`$HACKBOT_BB_HEADER`, `$HACKBOT_RPS`, GET only, redirects never followed. Secrets are never written: `.env` → names only.
+
+## Quality, logged-in surface, XSS hand-off (added 2026-12)
+```bash
+bin/recon-check <apex>            # quality gate: phases finished, sources alive, funnel, scope leaks, your judgement → grade A/B/C
+bin/recon-check <apex> --json     # same for the harness / dashboard
+bin/accounts                      # test accounts of the active program (names/roles/hosts only, never values)
+bin/recon-auth <apex> [--account userA] [--depth 2]   # phase 17: crawl as each account through Caido → auth.md
+bin/recon-xss-targets <apex>      # hosts ranked by XSS surface → xss.targets.md (runs automatically after phase 14)
+bin/full-recon <apex> --phases 17,7,8,13,14 --force   # after adding accounts: map the logged-in app and re-mine it
+cat findings/recon/<apex>/raw/src/counts.tsv           # names per passive source (0 = that source failed)
+ls findings/recon/<apex>/.done/                        # phases that finished cleanly (others re-run on the next call)
+```
+

@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""
+recon-check <apex> [--json] — quality gate for a recon run. Offline (local files + mission-control DB).
+The recon-agent runs it before every hand-off and fixes the blockers; the harness reads the grade.
+
+Checks
+  engine     every requested phase finished cleanly (.done markers), failures from the log, missing tools, keys off
+  sources    each passive source returned names (crt.sh / wayback / subfinder… at 0 = silently broken)
+  funnel     names -> resolved -> live -> screenshots / JS / URLs / params are sane ratios (no silent hole)
+  scope      every host in the outputs passes bin/scope-check (a leak = blocker)
+  judgement  coverage A–L recorded with notes, must-see/high hosts carry the AGENT's reason, profile hypotheses
+             written for the top apps, KB leads recorded, program memory updated, XSS target list built
+Grade: A (no blockers, ≤2 warnings) · B (no blockers) · C (blockers). Exit 1 when there are blockers.
+"""
+import os, re, sys, json, sqlite3, subprocess, time, importlib.util, importlib.machinery
+from urllib.parse import urlsplit
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+a = [x for x in sys.argv[1:] if not x.startswith("--")]
+if not a or "-h" in sys.argv or "--help" in sys.argv: print(__doc__); sys.exit(0)
+APEX, JS = a[0], "--json" in sys.argv
+OUT = os.path.join(ROOT, "findings", "recon", APEX)
+if not os.path.isdir(OUT): sys.exit(f"recon-check: no recon for {APEX} (findings/recon/{APEX}/)")
+spec = importlib.util.spec_from_loader("hb_c2", importlib.machinery.SourceFileLoader("hb_c2", os.path.join(ROOT, "bin", "c2")))
+c2 = importlib.util.module_from_spec(spec); spec.loader.exec_module(c2)
+
+R = []
+def add(level, area, msg, fix=""): R.append({"level": level, "area": area, "msg": msg, "fix": fix})
+def p(*x): return os.path.join(OUT, *x)
+def n(name):
+    f = p(name)
+    if not os.path.exists(f): return None
+    with open(f, encoding="utf-8", errors="replace") as fh: return sum(1 for l in fh if l.strip())
+def read(name): return open(p(name), encoding="utf-8", errors="replace").read() if os.path.exists(p(name)) else ""
+
+NAMES = {1: "passive", 2: "dns", 3: "takeover", 4: "ports", 5: "http", 6: "urls", 7: "js", 8: "params", 9: "nuclei",
+         10: "report", 11: "shots", 12: "wellknown", 13: "srcmaps", 14: "profile", 15: "deep", 16: "intel", 17: "auth"}
+# ---------------------------------------------------------------- engine
+st = {}
+try: st = json.load(open(p("status.json")))
+except (OSError, ValueError): add("block", "engine", "no status.json — the engine never ran here", f"bin/full-recon {APEX}")
+req = [int(x) for x in str(st.get("phases", "")).split(",") if x.strip().isdigit()]
+done = {int(f) for f in os.listdir(p(".done")) if f.isdigit()} if os.path.isdir(p(".done")) else set()
+age = None
+if st.get("updated"):
+    try: age = time.time() - time.mktime(time.strptime(st["updated"], "%Y-%m-%dT%H:%M:%SZ")) + time.timezone
+    except ValueError: pass
+running = st.get("state") == "running" and st.get("pid") and os.path.exists(f"/proc/{st['pid']}")
+if running: add("warn", "engine", f"engine still running (phase {st.get('current')}) — check again when it finishes")
+for ph in req:
+    if ph in (10, 14): continue                      # always re-run, no marker needed
+    if ph not in done and not running:
+        add("block", "engine", f"phase {ph} ({NAMES.get(ph, '?')}) did not finish cleanly",
+            f"bin/full-recon {APEX} --phases {ph}   (re-runs only that phase)")
+missing_core = [ph for ph in (1, 2, 5, 6, 7, 11, 12, 13, 15, 16) if ph not in req and ph not in done]
+if missing_core and req: add("warn", "engine", "phases never run: " + ", ".join(f"{x} {NAMES[x]}" for x in missing_core),
+                             f"bin/full-recon {APEX} --phases {','.join(map(str, missing_core))}")
+log = read("full-recon.log")
+for m in sorted(set(re.findall(r"phase (\d+): FAILED — ([^\n]+)", log)))[-8:]:
+    add("block" if int(m[0]) not in done else "warn", "engine", f"phase {m[0]} failed: {m[1][:120]}")
+mt = re.findall(r"missing \(degraded[^:]*\):([^\n—]+)", log)
+if mt: add("warn", "engine", "tools missing: " + mt[-1].strip(), "bin/install-recon-tools")
+ko = re.findall(r"keyed sources OFF:([^\n—]+)", log)
+if ko: add("warn", "sources", "keyed sources off: " + ko[-1].strip(), "bin/recon-keys; add keys to env.sh")
+if "ABORT: proxy" in log[-4000:]: add("block", "engine", "last run aborted: Caido proxy was down", "start Caido, then re-run")
+
+# ---------------------------------------------------------------- sources
+cnt = {}
+for l in read("raw/src/counts.tsv").splitlines():
+    k, _, v = l.partition("\t")
+    if v.strip().isdigit(): cnt[k] = int(v)
+for k in ("crtsh", "wayback", "subfinder"):
+    if k in cnt and cnt[k] == 0: add("warn", "sources", f"{k} returned 0 names (outage or blocked?)", f"bin/full-recon {APEX} --phases 1 --force")
+if not cnt and 1 in done: add("warn", "sources", "no per-source counts (run predates the check) — can't tell which source worked")
+
+# ---------------------------------------------------------------- funnel
+names, res, live = n("subs.passive.txt"), n("resolved.txt"), n("live.txt")
+http = n("http.jsonl"); shots = n("shots/index.jsonl"); jsn = n("js/index.tsv"); urls = n("urls.txt"); crawl = n("urls.crawl.txt")
+if names is not None and names <= 1: add("block", "funnel", f"passive found {names} name(s) — passive enumeration is broken or scope filters everything",
+                                         "compare raw/passive.uniq vs subs.passive.txt; check scope.yaml wildcards")
+if res is not None and names and res == 0: add("block", "funnel", "0 names resolved", "check resolvers (HACKBOT_RESOLVERS) / network")
+if live is not None and res and live == 0: add("block", "funnel", f"{res} resolved but 0 live web services", "is Caido up? httpx through proxy failing?")
+if live and shots is not None and shots < live * 0.8: add("warn", "funnel", f"screenshots {shots}/{live} live hosts", f"bin/recon-screens {APEX}")
+if live and shots is None and 11 in req: add("block", "funnel", "no screenshots", f"bin/recon-screens {APEX}")
+if live and live >= 3 and (jsn or 0) == 0 and 7 in req: add("warn", "funnel", f"{live} live hosts but 0 JS files downloaded", "crawl empty? check urls.crawl.txt")
+if live and crawl is not None and crawl < live: add("warn", "funnel", f"live crawl found only {crawl} URLs for {live} hosts (SPA / blocked?)",
+                                                   "crawl the top apps with the browser, or the auth phase (accounts)")
+if urls is not None and urls == 0 and 6 in req: add("warn", "funnel", "0 URLs (archives + crawl)")
+
+# ---------------------------------------------------------------- scope leak
+hosts = set()
+for name in ("live.txt", "urls.crawl.txt", "resolved.txt"):
+    for l in read(name).splitlines()[:20000]:
+        h = (urlsplit(l.strip() if "://" in l else "http://" + l.strip()).hostname or "").lower()
+        if h: hosts.add(h)
+if hosts:
+    r = subprocess.run([os.path.join(ROOT, "bin", "scope-check"), "-"], input="\n".join(sorted(hosts)), capture_output=True, text=True)
+    deny = [l.split()[1] for l in r.stdout.splitlines() if l.startswith("DENY") and len(l.split()) > 1]
+    if deny: add("block", "scope", f"{len(deny)} out-of-scope host(s) in the outputs: {', '.join(deny[:5])}",
+                 "delete them from the outputs; find which tool skipped scope-check")
+
+# ---------------------------------------------------------------- judgement (needs the agent)
+prog = c2.default_program(); steps, pri, agent_pri = {}, [], []
+if os.path.exists(c2.DB):
+    db = sqlite3.connect(f"file:{c2.DB}?mode=ro", uri=True); db.row_factory = sqlite3.Row
+    row = db.execute("SELECT program FROM apexes WHERE apex=? ORDER BY updated DESC LIMIT 1", (APEX,)).fetchone()
+    if row: prog = row["program"]
+    steps = {r["step"]: (r["state"], r["note"] or "") for r in db.execute("SELECT * FROM steps WHERE program=? AND apex=?", (prog, APEX))}
+    pri = [dict(r) for r in db.execute("""SELECT host, COALESCE(NULLIF(tier,''),auto_tier) t, tier, reason, set_by FROM hosts
+                                          WHERE program=? AND apex=? AND alive=1 AND COALESCE(NULLIF(tier,''),auto_tier) IN ('must-see','high')""", (prog, APEX))]
+    agent_pri = [x for x in pri if x["tier"] and (x["reason"] or "").strip()]
+else: add("warn", "judgement", "mission-control DB missing — nothing was pushed", f"bin/c2 push {APEX}")
+grey = [s for s in "ABCDEFGHIJKL" if s not in steps or steps[s][0] not in ("done", "skipped", "blocked")]
+if grey: add("block", "judgement", f"coverage steps without a record: {''.join(grey)}", f"bin/c2 step {APEX} <step> done|skipped --note \"…\"")
+nonote = [s for s, (stt, note) in steps.items() if stt in ("done", "skipped") and len(note.strip()) < 8]
+if nonote: add("warn", "judgement", f"steps with no real note: {''.join(sorted(nonote))}", "say what was found or why skipped")
+if pri and len(agent_pri) < min(len(pri), 5):
+    add("block", "judgement", f"only {len(agent_pri)} of {len(pri)} must-see/high hosts carry the agent's own reason (rest = auto score)",
+        "look at the screenshots/profiles, then bin/c2 priority <host> <tier> --reason \"…\" --class …")
+prof = read("profiles.md")
+ph = prof.count("_(agent: 1–3 concrete attack ideas")
+apps = prof.count("\n## ")
+if prof and apps and ph > max(0, apps - 15) and apps - ph < min(apps, 10):
+    add("block", "judgement", f"{ph} app profiles still have the hypotheses placeholder (write them for the top ~15)", "edit profiles.md")
+kb = [k for k in c2.q_findings().get("kb", []) if (k.get("target") or "").lower().endswith(APEX)]
+if live and live >= 5 and not kb: add("warn", "judgement", "0 KB leads for this apex", "bin/kb add … --status lead for each attackable item")
+if not os.path.exists(p("xss.targets.md")): add("warn", "handoff", "no XSS target list", f"bin/recon-xss-targets {APEX}")
+mem = os.path.join(ROOT, "knowledge", prog + ".md")
+if not os.path.exists(mem) or APEX not in open(mem, encoding="utf-8", errors="replace").read():
+    add("warn", "judgement", f"program memory knowledge/{prog}.md doesn't mention {APEX}", "append recon date, stack, clusters, naming convention")
+if not os.path.exists(p("deep.md")) and 15 in req: add("warn", "handoff", "no deep.md (underground pass)")
+
+blocks = [r for r in R if r["level"] == "block"]; warns = [r for r in R if r["level"] == "warn"]
+grade = "C" if blocks else ("A" if len(warns) <= 2 else "B")
+D = {"apex": APEX, "program": prog, "grade": grade, "blockers": len(blocks), "warnings": len(warns),
+     "counts": {"names": names, "resolved": res, "live": live, "screenshots": shots, "js": jsn, "urls": urls,
+                "agent_priorities": len(agent_pri), "ranked": len(pri), "kb": len(kb)}, "sources": cnt, "checks": R,
+     "age_h": round(age / 3600, 1) if age else None}
+if JS: print(json.dumps(D, indent=1)); sys.exit(1 if blocks else 0)
+c = D["counts"]
+print(f"recon-check {APEX} [{prog}] — grade {grade}: {len(blocks)} blocker(s), {len(warns)} warning(s)")
+print(f"funnel: {names} names → {res} resolved → {live} live · {shots} screenshots · {jsn} JS · {urls} URLs · "
+      f"{len(agent_pri)}/{len(pri)} ranked hosts with agent reasons · {len(kb)} KB items")
+if cnt: print("sources: " + " ".join(f"{k}={v}" for k, v in cnt.items()))
+for r in blocks + warns:
+    print(f"  {'✗' if r['level']=='block' else '!'} [{r['area']}] {r['msg']}" + (f"\n      fix: {r['fix']}" if r["fix"] else ""))
+if not R: print("  ✓ everything checked out")
+sys.exit(1 if blocks else 0)

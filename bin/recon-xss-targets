@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""
+recon-xss-targets <apex> — recon's hand-off to the xss-agent: every live host ranked by XSS attack surface,
+with the evidence. Offline: reads findings/recon/<apex>/ only (no target traffic).
+
+Signals per host:
+  - URLs with query parameters that answer with HTML (endpoints.jsonl) — reflection candidates, xss-ish names boosted
+  - DOM sinks in the host's JS (innerHTML, document.write, insertAdjacentHTML, dangerouslySetInnerHTML, v-html,
+    bypassSecurityTrust*, eval/new Function/setTimeout(string), jQuery .html()/$(…)) with file:line
+  - DOM sources next to them (location.hash/search, document.referrer, window.name, URLSearchParams)
+  - postMessage listeners (addEventListener("message") / onmessage) — with or without an origin check
+  - old / dangerous client libraries from httpx tech (AngularJS 1.x → CSTI, jQuery < 3.5, DOMPurify, Vue 2 …)
+  - search / comment / profile / upload / markdown / editor features in URLs and routes (stored-XSS surface)
+  - login forms seen in screenshots (stored XSS needs an account → human)
+
+  -> findings/recon/<apex>/xss.targets.md  +  xss.targets.jsonl
+"""
+import os, re, sys, json, glob, collections
+from urllib.parse import urlsplit, parse_qsl
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"): print(__doc__); sys.exit(0)
+APEX = sys.argv[1]; OUT = os.path.join(ROOT, "findings", "recon", APEX)
+if not os.path.isdir(OUT): sys.exit(f"recon-xss-targets: no recon at {OUT}")
+
+def jl(name):
+    f = os.path.join(OUT, name)
+    if not os.path.exists(f): return []
+    out = []
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try: out.append(json.loads(l))
+        except ValueError: pass
+    return out
+def lines(name):
+    f = os.path.join(OUT, name)
+    return [l.strip() for l in open(f, encoding="utf-8", errors="replace") if l.strip()] if os.path.exists(f) else []
+host = lambda u: (urlsplit(u if "://" in u else "http://" + u).hostname or "").lower()
+
+XSS_NAMES = re.compile(r"^(q|s|search|query|keyword|keywords|term|name|message|msg|comment|title|text|error|err|lang|"
+                       r"redirect|return|returnurl|next|url|callback|cb|jsonp|html|content|preview|template|ref|from|"
+                       r"utm_[a-z]+|label|desc|description|subject|body|value|v|p|page|view|mode|theme|format)$", re.I)
+SINKS = [("innerHTML", r"\.innerHTML\s*[+]?="), ("outerHTML", r"\.outerHTML\s*[+]?="), ("document.write", r"document\.write(ln)?\s*\("),
+         ("insertAdjacentHTML", r"insertAdjacentHTML\s*\("), ("dangerouslySetInnerHTML", r"dangerouslySetInnerHTML"),
+         ("v-html", r"v-html|domProps:\{innerHTML"), ("bypassSecurityTrust", r"bypassSecurityTrust(Html|Script|Url|ResourceUrl)"),
+         ("eval", r"(?<![\w.])eval\s*\("), ("new Function", r"new\s+Function\s*\("), ("setTimeout(string)", r"set(Timeout|Interval)\s*\(\s*['\"`]"),
+         ("jQuery .html()", r"\.html\s*\(\s*[^)\s]"), ("jQuery $(html)", r"\$\(\s*['\"`]\s*<"), ("srcdoc", r"\.srcdoc\s*="),
+         ("location assign", r"location(\.href)?\s*=\s*[^=]|location\.(assign|replace)\s*\(")]
+SOURCES = [("location.hash", r"location\.hash"), ("location.search", r"location\.search|URLSearchParams"),
+           ("document.referrer", r"document\.referrer"), ("window.name", r"window\.name"), ("document.cookie read", r"=\s*document\.cookie")]
+LISTEN = re.compile(r"addEventListener\(\s*['\"]message['\"]|\bonmessage\s*=|\$\(window\)\.on\(\s*['\"]message")
+ORIGIN_CHECK = re.compile(r"\.origin\s*(===|!==|==|!=)|\.origin\.(startsWith|endsWith|includes|indexOf|match)|allowedOrigins|trustedOrigin", re.I)
+FEATURE = re.compile(r"(search|comment|review|profile|bio|message|chat|post|editor|markdown|wiki|note|upload|import|"
+                     r"avatar|signature|feedback|contact|ticket|support|share|invite|preview|render|template|widget|embed|"
+                     r"oauth|callback|redirect|return|login|signup|error|pdf|export|svg)", re.I)
+OLD_LIBS = [(r"angular(js)?[:/ ]?1\.", "AngularJS 1.x — client-side template injection {{…}}"),
+            (r"jquery[:/ ]?(1\.|2\.|3\.[0-4]\.)", "jQuery < 3.5 — htmlPrefilter / $(html) XSS"),
+            (r"dompurify[:/ ]?([0-2]\.|3\.0\.)", "old DOMPurify — known mXSS bypasses"),
+            (r"vue[:/ ]?2\.", "Vue 2 — CSTI if server renders {{ }}"), (r"handlebars", "Handlebars — template injection"),
+            (r"bootstrap[:/ ]?(3\.|4\.[0-2])", "old Bootstrap — data-* attribute XSS"), (r"ckeditor|tinymce|froala|quill|summernote", "rich-text editor — stored XSS surface"),
+            (r"moment[:/ ]?2\.([0-9]|1[0-8])\.", "old moment.js"), (r"prototype|mootools", "old library — prototype pollution gadgets")]
+
+H = collections.defaultdict(lambda: {"score": 0, "reflect": [], "params": collections.Counter(), "sinks": collections.Counter(),
+                                     "sink_ev": [], "sources": collections.Counter(), "listeners": [], "libs": set(),
+                                     "features": set(), "login": False, "tech": "", "title": "", "csp": ""})
+live = set()
+for r in jl("http.jsonl"):
+    h = host(r.get("url") or r.get("input") or "")
+    if not h: continue
+    live.add(h); H[h]["title"] = (r.get("title") or "")[:70]
+    tech = " ".join(r.get("tech") or []) if isinstance(r.get("tech"), list) else str(r.get("tech") or "")
+    H[h]["tech"] = tech[:160]
+    for rx, why in OLD_LIBS:
+        if re.search(rx, tech, re.I): H[h]["libs"].add(why)
+
+# reflection candidates: probed endpoints with query params that return HTML, + every param URL we know
+html_ok = {}
+for r in jl("endpoints.jsonl"):
+    u = r.get("url") or ""
+    if "?" in u and r.get("status_code", 0) < 400 and "html" in (r.get("content_type") or "").lower(): html_ok[u] = r.get("status_code")
+for u in set(lines("urls.txt")) | set(html_ok):
+    h = host(u)
+    if h not in live: continue
+    qs = parse_qsl(urlsplit(u).query, keep_blank_values=True)
+    if not qs: continue
+    for k, _ in qs: H[h]["params"][k] += 1
+    if u in html_ok or any(XSS_NAMES.match(k) for k, _ in qs):
+        H[h]["reflect"].append((u in html_ok, sum(bool(XSS_NAMES.match(k)) for k, _ in qs), u))
+    m = FEATURE.search(urlsplit(u).path)
+    if m: H[h]["features"].add(m.group(1).lower())
+for u in lines("js.src.routes.txt") + lines("js.endpoints.txt"):
+    m = FEATURE.search(u)
+    h = host(u) if "://" in u else ""
+    if m and h in live: H[h]["features"].add(m.group(1).lower())
+
+# JS: map file -> host, grep sinks/sources/listeners
+idx = {}
+for l in lines("js/index.tsv"):
+    p = l.split("\t")
+    if len(p) == 2: idx[os.path.join(OUT, "js", p[0])] = host(p[1])
+for d in glob.glob(os.path.join(OUT, "js", "src", "*")):
+    for f in glob.glob(os.path.join(d, "**", "*.*"), recursive=True):
+        if f.endswith((".js", ".jsx", ".ts", ".tsx", ".vue", ".mjs", ".html")) and "node_modules" not in f:
+            idx[f] = os.path.basename(d).split(":")[0].lower()
+for f, h in idx.items():
+    if h not in live or not os.path.isfile(f) or os.path.getsize(f) > 8_000_000: continue
+    vendor = re.search(r"vendor|chunk-vendors|polyfill|framework|node_modules|jquery|lodash|react-dom|angular\.min", f, re.I)
+    try: txt = open(f, encoding="utf-8", errors="replace").read()
+    except OSError: continue
+    rel = os.path.relpath(f, OUT)
+    for name, rx in SINKS:
+        for m in re.finditer(rx, txt):
+            if vendor: H[h]["sinks"][name + " (vendor)"] += 1; break
+            H[h]["sinks"][name] += 1
+            if len(H[h]["sink_ev"]) < 12:
+                ln = txt.count("\n", 0, m.start()) + 1
+                ctx = txt[max(0, m.start() - 60): m.end() + 60].replace("\n", " ")
+                H[h]["sink_ev"].append(f"{rel}:{ln}  {name}: …{ctx.strip()[:150]}…")
+    for name, rx in SOURCES:
+        n = len(re.findall(rx, txt))
+        if n and not vendor: H[h]["sources"][name] += n
+    for m in LISTEN.finditer(txt):
+        if vendor: continue
+        win = txt[m.start(): m.start() + 1500]
+        ln = txt.count("\n", 0, m.start()) + 1
+        H[h]["listeners"].append({"at": f"{rel}:{ln}", "origin_check": bool(ORIGIN_CHECK.search(win))})
+
+for s in jl("shots/index.jsonl"):
+    h = host(s.get("url") or "")
+    if h in H and re.search(r"password|login|sign in|log in|anmelden|kirjaudu|connexion", (s.get("title") or "") + " " + str(s.get("login") or ""), re.I):
+        H[h]["login"] = True
+
+rows = []
+for h, d in H.items():
+    if h not in live: continue
+    rf = sorted(set(d["reflect"]), key=lambda x: (-x[0], -x[1]))
+    app_sinks = sum(v for k, v in d["sinks"].items() if "vendor" not in k)
+    noorigin = [l for l in d["listeners"] if not l["origin_check"]]
+    score = (min(len(rf), 25) * 2 + sum(1 for x in rf if x[0]) * 2 + min(app_sinks, 20) * 2 + min(sum(d["sources"].values()), 10)
+             + len(noorigin) * 8 + len(d["listeners"]) * 2 + len(d["libs"]) * 5 + len(d["features"]) * 2 + (4 if d["login"] else 0))
+    if score == 0: continue
+    reasons = []
+    if rf: reasons.append(f"{len(rf)} param URLs ({sum(1 for x in rf if x[0])} answer HTML)")
+    if app_sinks: reasons.append(f"{app_sinks} DOM sinks in app JS")
+    if noorigin: reasons.append(f"{len(noorigin)} postMessage listener(s) WITHOUT origin check")
+    elif d["listeners"]: reasons.append(f"{len(d['listeners'])} postMessage listener(s)")
+    if d["sources"]: reasons.append("sources: " + ", ".join(d["sources"]))
+    reasons += sorted(d["libs"])
+    if d["features"]: reasons.append("features: " + ", ".join(sorted(d["features"])[:8]))
+    if d["login"]: reasons.append("login form (stored XSS needs an account)")
+    rows.append({"host": h, "score": score, "title": d["title"], "tech": d["tech"], "reasons": reasons,
+                 "reflect_urls": [x[2] for x in rf[:15]], "top_params": [k for k, _ in d["params"].most_common(15)],
+                 "sinks": dict(d["sinks"]), "sink_evidence": d["sink_ev"], "listeners": d["listeners"][:10],
+                 "sources": dict(d["sources"]), "libs": sorted(d["libs"]), "features": sorted(d["features"]), "login": d["login"]})
+rows.sort(key=lambda r: -r["score"])
+
+with open(os.path.join(OUT, "xss.targets.jsonl"), "w") as f:
+    for r in rows: f.write(json.dumps(r) + "\n")
+L = [f"# XSS targets — {APEX}", "",
+     f"{len(rows)} live hosts with XSS surface, ranked. Offline evidence only — nothing here is confirmed. "
+     "xss-agent: start at the top; every line says WHY and WHERE.", ""]
+for i, r in enumerate(rows[:40], 1):
+    L.append(f"## {i}. {r['host']}  (score {r['score']})" + (f" — {r['title']}" if r["title"] else ""))
+    L += [f"- {x}" for x in r["reasons"]]
+    if r["tech"]: L.append(f"- tech: {r['tech']}")
+    if r["reflect_urls"]: L.append("- try first: " + " · ".join(f"`{u}`" for u in r["reflect_urls"][:5]))
+    if r["top_params"]: L.append("- params seen: " + ", ".join(r["top_params"][:12]))
+    for l in r["listeners"][:3]: L.append(f"- message listener `{l['at']}` — origin check: {'yes' if l['origin_check'] else '**NO**'}")
+    for e in r["sink_evidence"][:4]: L.append(f"- sink `{e}`")
+    L.append("")
+open(os.path.join(OUT, "xss.targets.md"), "w").write("\n".join(L))
+print(f"[recon-xss-targets] {APEX}: {len(rows)} hosts with XSS surface -> {os.path.relpath(os.path.join(OUT, 'xss.targets.md'), ROOT)}"
+      + (f" (top: {rows[0]['host']})" if rows else ""))

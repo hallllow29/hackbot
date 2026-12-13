@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""
+review — the harness's desk check of a candidate BEFORE the human spends time reproducing it.
+Local only (KB, evidence files, scope files, program memory, report library). No target traffic.
+
+  review <F-id>          checklist + verdict: READY FOR HUMAN REPRO / NEEDS WORK / LIKELY DUPLICATE / EXCLUDED
+  review --all           every candidate of the active program, one line each
+  review --json <F-id>
+
+Checks: scope (bin/scope-check) · required fields · proof present (payload, screenshot/evidence file) ·
+XSS quality bar (fires in a real browser, not self-XSS, interaction stated, impact beyond alert) ·
+program exclusions (scope file `excluded_findings`) · duplicates (KB reported/duplicate, program memory
+"Reported", your own past reports, disclosed reports on the same program).
+"""
+import os, sys, re, json, glob, sqlite3, subprocess, importlib.util, importlib.machinery
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_loader("hb_c2", importlib.machinery.SourceFileLoader("hb_c2", os.path.join(ROOT, "bin", "c2")))
+c2 = importlib.util.module_from_spec(spec); spec.loader.exec_module(c2)
+XSS = re.compile(r"xss|cross.site.script", re.I)
+RCE = re.compile(r"\brce\b|remote code|command inj|code inj|ssti|template inj|deseriali|expression (lang|inj)|ognl|spel|jndi|log4", re.I)
+
+def kb_all():
+    return c2.q_findings().get("kb", [])
+
+def host_of(k):
+    m = re.match(r"(?:https?://)?([^/:?#\s]+)", (k.get("target") or k.get("url") or "").strip())
+    return (m.group(1) if m else "").lower()
+
+def evidence_files(fid, host):
+    pats = [f"findings/**/*{fid}*", f"findings/**/{fid}/*", f"findings/xss/**/*{host}*"] if host else [f"findings/**/*{fid}*"]
+    out = set()
+    for p in pats:
+        for f in glob.glob(os.path.join(ROOT, p), recursive=True):
+            if os.path.isfile(f) and "/c2/" not in f: out.add(os.path.relpath(f, ROOT))
+    return sorted(out)
+
+def review(fid):
+    K = kb_all(); k = next((x for x in K if x.get("id") == fid), None)
+    if not k: sys.exit(f"review: no KB entry {fid}")
+    host, cls = host_of(k), k.get("class") or ""
+    text = " ".join(str(k.get(f) or "") for f in ("title", "evidence", "notes", "url"))
+    R = []   # (state, check, detail)   state: ok | warn | fail
+    add = lambda s, c, d="": R.append((s, c, d))
+    # scope
+    if host:
+        p = subprocess.run([os.path.join(ROOT, "bin", "scope-check"), host], capture_output=True, text=True)
+        add("ok" if p.returncode == 0 else "fail", "in scope", (p.stdout or p.stderr).strip().splitlines()[0] if (p.stdout or p.stderr).strip() else "")
+    else: add("fail", "in scope", "no target host on the finding")
+    # fields
+    for f in ("url", "class", "severity", "evidence"):
+        add("ok" if (k.get(f) or "").strip() else ("fail" if f in ("url", "evidence") else "warn"), f"has {f}", str(k.get(f) or "")[:90])
+    add("ok" if k.get("cvss") else "warn", "has CVSS vector", k.get("cvss") or "set with: bin/kb set %s cvss=CVSS:3.1/..." % fid)
+    files = evidence_files(fid, host)
+    add("ok" if files else "fail", "evidence files (screenshot / request / response)", ", ".join(files[:5]) or "none found under findings/")
+    # XSS quality bar
+    if XSS.search(cls + " " + (k.get("title") or "")):
+        add("ok" if re.search(r"alert\(|print\(|confirm\(|<script|onerror|onload|javascript:|srcdoc|dialog", text, re.I) else "fail",
+            "payload written down", "")
+        add("ok" if re.search(r"playwright|chrom|firefox|browser|dialog fired|screenshot", text, re.I) or any(f.endswith((".png", ".jpg")) for f in files) else "warn",
+            "proven in a real browser", "")
+        self_x = re.search(r"self[- ]?xss|own (account|profile) only|only the attacker", text, re.I)
+        add("fail" if self_x else "ok", "not self-XSS", "mentions self-XSS — needs a delivery vector (login CSRF, cache, postMessage)" if self_x else "")
+        add("ok" if re.search(r"no interaction|zero.click|one click|1 click|user (must|needs to) (click|visit|open)|victim (visits|opens|clicks)|interaction", text, re.I) else "warn",
+            "user interaction stated", "")
+        add("ok" if re.search(r"cookie|token|session|account takeover|\bATO\b|csrf token|api key|exfil|email change|admin action", text, re.I) else "warn",
+            "impact beyond alert()", "triagers downgrade bare alert(document.domain)")
+        add("ok" if not re.search(r"sandbox|usercontent|googleusercontent|static\.|cdn\.", host) else "warn",
+            "fires on a real app origin", "sandbox/CDN origins are often out of scope or N/A")
+    # RCE quality bar
+    if RCE.search(cls + " " + (k.get("title") or "")):
+        add("ok" if re.search(r"1095271|arithmetic|canary|evaluat|delay|sleep|oob|callback|dns|nslookup|interactsh|\bid\b|whoami|hostname|uid=", text, re.I) else "fail",
+            "execution proof written down (canary / proportional delay / OOB callback / id output)", "")
+        oob = any("oob" in f for f in files) or re.search(r"\boob\b|callback|interactsh|dns", text, re.I)
+        tb = re.search(r"delay|sleep", text, re.I)
+        add("ok" if oob or not tb or re.search(r"2x|2×|proportional|double", text, re.I) else "warn",
+            "time-based proof is proportional (S and 2·S) or backed by OOB", "a single slow response is not proof")
+        bad = re.search(r"reverse shell|bash -i|/dev/tcp|nc -e|web ?shell|cmd=|/etc/shadow|/etc/passwd|\benv\b.*secret|aws_secret|169\.254\.169\.254", text, re.I)
+        add("fail" if bad else "ok", "stayed inside the proof ladder (no shells, no secret reads)", f"mentions '{bad.group(0)}' — remove it, or justify with the program rule" if bad else "")
+        add("ok" if re.search(r"unauth|no (login|auth)|pre-?auth|authenticated|as user|low.priv|admin|PR:[NLH]", text + " " + (k.get("cvss") or ""), re.I) else "warn",
+            "privilege needed stated (unauth / user / admin)", "drives CVSS PR and whether admin-RCE is by design")
+        add("ok" if not re.search(r"upload", text, re.I) or re.search(r"delet|removed|cleanup|clean up", text, re.I) else "warn",
+            "uploaded proof files cleaned up / listed for deletion", "")
+    # exclusions
+    prog = k.get("c2_program") or c2.default_program()
+    sf = os.path.join(ROOT, "scopes", prog + ".scope.yaml")
+    excl = []
+    if os.path.exists(sf):
+        t = open(sf, encoding="utf-8", errors="replace").read()
+        m = re.search(r"(?ms)^excluded_findings:[^\n]*\n(.*?)(?=^\S|\Z)", t)
+        excl = [re.sub(r'^\s*-\s*"?|"?\s*(#.*)?$', "", l) for l in (m.group(1) if m else "").splitlines() if l.strip().startswith("-")]
+    words = lambda s: {w for w in re.findall(r"[a-z]{4,}", s.lower())}
+    hit = [e for e in excl if len(words(e) & words(text + " " + cls)) >= 2]
+    add("fail" if hit else "ok", "not in program exclusions", "; ".join(hit)[:160] if hit else f"{len(excl)} exclusions checked")
+    # duplicates
+    dupe = []
+    for x in K:
+        if x is k or x.get("id") == fid: continue
+        if host_of(x) == host and (x.get("status") in ("reported", "accepted", "duplicate", "resolved")) and \
+           (XSS.search(x.get("class") or "") and XSS.search(cls) or (x.get("class") or "").lower() == cls.lower()):
+            dupe.append(f"KB {x['id']} ({x.get('status')}): {x.get('title','')[:60]}")
+    mem = os.path.join(ROOT, "knowledge", prog + ".md")
+    if os.path.exists(mem) and host:
+        t = open(mem, encoding="utf-8", errors="replace").read()
+        m = re.search(r"(?ims)^##\s*Reported[^\n]*\n(.*?)(?=^##\s|\Z)", t)
+        dupe += [f"memory: {l.strip()[:90]}" for l in (m.group(1) if m else "").splitlines() if host in l.lower()]
+    rdb = os.path.join(ROOT, "knowledge", "reports", "reports.db")
+    if os.path.exists(rdb) and host:
+        c = sqlite3.connect(f"file:{rdb}?mode=ro", uri=True)
+        for r in c.execute("SELECT id, title, source FROM reports WHERE (asset LIKE ? OR title LIKE ? OR body LIKE ?) AND class=? LIMIT 5",
+                           (f"%{host}%", f"%{host}%", f"%{host}%", "xss" if XSS.search(cls) else cls.lower())):
+            dupe.append(f"{'your report' if r[2]=='own' else 'disclosed'} {r[0]}: {r[1][:60]}")
+    add("warn" if dupe else "ok", "no earlier report on this host + class", " | ".join(dupe)[:300])
+    fails = [r for r in R if r[0] == "fail"]
+    verdict = ("EXCLUDED BY PROGRAM" if hit else "LIKELY DUPLICATE — check before reproducing" if any("KB " in d or "memory:" in d for d in dupe)
+               else "NEEDS WORK" if fails else "READY FOR HUMAN REPRO")
+    return {"id": fid, "title": k.get("title"), "target": host, "class": cls, "severity": k.get("severity"),
+            "status": k.get("status"), "checks": R, "verdict": verdict, "files": files}
+
+def show(D):
+    sym = {"ok": "✓", "warn": "!", "fail": "✗"}
+    print(f"{D['id']} · {D['severity'] or '?'} · {D['class']} · {D['target']} · status {D['status']}\n{D['title']}\n")
+    for s, c, d in D["checks"]: print(f"  {sym[s]} {c}" + (f" — {d}" if d else ""))
+    print(f"\nVERDICT: {D['verdict']}")
+    if D["verdict"] == "READY FOR HUMAN REPRO":
+        print(f"Human: reproduce from scratch in your own browser, then  bin/kb set {D['id']} status=validated  → bin/report")
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); sys.exit(0)
+    if a[0] == "--all":
+        prog = c2.default_program()
+        for k in kb_all():
+            if k.get("status") == "candidate" and k.get("c2_program") == prog:
+                D = review(k["id"]); n = sum(1 for r in D["checks"] if r[0] == "fail")
+                print(f"{D['id']:<8} {D['verdict']:<42} {n} blocking  {(D['title'] or '')[:70]}")
+        sys.exit(0)
+    js = a[0] == "--json"; fid = a[1] if js else a[0]
+    D = review(fid)
+    print(json.dumps(D, indent=1)) if js else show(D)

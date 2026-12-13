@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""
+accounts — test accounts the bots may use, per program. Values live ONLY in accounts.json (gitignored, chmod 600).
+Agents refer to accounts by NAME; tools (bin/recon-auth, …) read the values themselves. Nothing here prints a secret.
+
+  accounts [program]        list: name · role · hosts · which auth headers are set (never the values)
+  accounts init             create accounts.json from the example (if missing)
+  accounts browser <name>   load <name> into the Playwright MCP browser profile (.playwright-state/current.json);
+                            then close the browser (browser_close) so the next page opens logged in.
+  accounts browser none     log the browser out (empty profile)
+Optional per account: "storage": { "https://app.example.com": { "token": "…" } }  (localStorage, for SPAs keeping a JWT there)
+
+accounts.json:
+{ "programs": { "<program-slug>": [
+    { "name": "userA", "role": "user",  "hosts": ["app.example.com", "*.example.com"],
+      "headers": { "Cookie": "session=…", "Authorization": "Bearer …" }, "notes": "own account, email …" },
+    { "name": "adminA", "role": "admin", "hosts": ["app.example.com"], "headers": { "Cookie": "…" } } ] } }
+Refresh cookies when they expire (log in through Caido, copy the Cookie header).
+"""
+import os, sys, json, stat, fnmatch
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+F = os.path.join(ROOT, "accounts.json")
+EX = {"programs": {"example-program": [
+    {"name": "userA", "role": "user", "hosts": ["app.example.com"], "headers": {"Cookie": "session=PASTE"}, "notes": "own test account"},
+    {"name": "userB", "role": "user", "hosts": ["app.example.com"], "headers": {"Cookie": "session=PASTE"}, "notes": "second account (IDOR tests)"}]}}
+
+def load():
+    if not os.path.exists(F): return {"programs": {}}
+    if os.stat(F).st_mode & (stat.S_IRGRP | stat.S_IROTH): os.chmod(F, 0o600)
+    return json.load(open(F))
+
+def for_program(prog):
+    return [a for a in load().get("programs", {}).get(prog, []) if a.get("name")]
+
+def matches(acct, host):
+    return any(fnmatch.fnmatch(host, p) or (p.startswith("*.") and host == p[2:]) for p in acct.get("hosts", []))
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a and a[0] in ("-h", "--help"): print(__doc__); sys.exit(0)
+    if a and a[0] == "browser":
+        st_dir = os.path.join(ROOT, ".playwright-state"); os.makedirs(st_dir, mode=0o700, exist_ok=True)
+        state = {"cookies": [], "origins": []}
+        if len(a) > 1 and a[1] != "none":
+            import importlib.util as iu, importlib.machinery as im
+            sp = iu.spec_from_loader("hb_c2", im.SourceFileLoader("hb_c2", os.path.join(ROOT, "bin", "c2")))
+            c2m = iu.module_from_spec(sp); sp.loader.exec_module(c2m)
+            x = next((y for y in for_program(c2m.default_program()) if y["name"] == a[1]), None)
+            if not x: sys.exit(f"accounts: no account {a[1]} for {c2m.default_program()}")
+            ck = (x.get("headers") or {}).get("Cookie", "")
+            for h in x.get("hosts", []):
+                dom = h[1:] if h.startswith("*.") else h           # "*.x.com" -> ".x.com" (all subdomains)
+                for part in ck.split(";"):
+                    if "=" in part and "PASTE" not in part:
+                        k, v = part.strip().split("=", 1)
+                        state["cookies"].append({"name": k, "value": v, "domain": dom, "path": "/", "expires": -1,
+                                                 "httpOnly": False, "secure": False, "sameSite": "Lax"})
+            for origin, kv in (x.get("storage") or {}).items():
+                state["origins"].append({"origin": origin, "localStorage": [{"name": k, "value": str(v)} for k, v in kv.items()]})
+            other = [k for k in (x.get("headers") or {}) if k.lower() != "cookie"]
+            if other: print(f"accounts: note — header(s) {', '.join(other)} can't live in a browser profile; put a token in \"storage\" or use a Caido rule")
+        f = os.path.join(st_dir, "current.json")
+        with open(f, "w") as fh: json.dump(state, fh)
+        os.chmod(f, 0o600)
+        print(f"accounts: browser profile = {a[1] if len(a) > 1 else 'none'} ({len(state['cookies'])} cookies, {len(state['origins'])} origins). "
+              "Now call browser_close; the next browser_navigate opens with it.")
+        sys.exit(0)
+    if a and a[0] == "init":
+        if os.path.exists(F): sys.exit("accounts: accounts.json already exists")
+        json.dump(EX, open(F, "w"), indent=2); os.chmod(F, 0o600); print("accounts: created accounts.json (chmod 600) — fill it in"); sys.exit(0)
+    import importlib.util, importlib.machinery
+    spec = importlib.util.spec_from_loader("hb_c2", importlib.machinery.SourceFileLoader("hb_c2", os.path.join(ROOT, "bin", "c2")))
+    c2 = importlib.util.module_from_spec(spec); spec.loader.exec_module(c2)
+    if a and a[0] == "slug": print(c2.default_program()); sys.exit(0)      # for tools in other languages
+    prog = a[0] if a else c2.default_program()
+    acc = for_program(prog)
+    if not acc: print(f"accounts: none for {prog}" + ("" if os.path.exists(F) else " (no accounts.json — bin/accounts init)")); sys.exit(0)
+    for x in acc:
+        print(f"{x['name']:<12} {x.get('role','?'):<8} hosts: {', '.join(x.get('hosts', []))[:60]:<60} auth: {', '.join(k for k,v in (x.get('headers') or {}).items() if v and 'PASTE' not in v) or 'NOT SET'}")

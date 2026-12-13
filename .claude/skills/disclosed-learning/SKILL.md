@@ -7,7 +7,9 @@ description: Learn from publicly disclosed bug bounty reports (HackerOne Hacktiv
 
 The best hunters read disclosed reports constantly and pattern-match: "this target
 looks like that writeup — try the same thing." This skill gives the bot that reflex
-via a growing technique library (`bin/library`).
+via a growing technique library (`bin/library`), and the full-text **report library** `bin/reports`
+(disclosed HackerOne reports + the hunter's own, SQLite + full-text search: `bin/reports search <words> --class xss`,
+`bin/reports show <id>`; the dashboard's Reports page reads the same DB).
 
 ## Consult (every hunt, before forming hypotheses)
 1. After recon fingerprints the target (tech, endpoints, auth style), run:

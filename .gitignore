@@ -6,6 +6,7 @@ findings/*
 findings/dashboard/*
 !findings/dashboard/index.html
 !findings/dashboard/recon.html
+!findings/dashboard/c2.html
 logs/
 targets/
 scopes/
@@ -27,3 +28,16 @@ __pycache__/
 
 # xss-agent research corpus: fetched by bin/xss-corpus, unlicensed/GPL sources, never commit
 .claude/agent-data/xss-agent/corpus/
+labs/xss/results/
+
+# cleared past findings/recon (private, never commit)
+archive/
+
+# local report library (disclosed + your own reports) — private, big
+knowledge/reports/
+
+# test-account sessions (cookies/tokens) — never commit
+accounts.json
+
+# browser login profile written by bin/accounts browser (cookies) — never commit
+.playwright-state/

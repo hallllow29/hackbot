@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""recon-screens <apex> [--max 400] [--force] [--tool auto|gowitness|playwright]
+
+Screenshots of every LIVE web service from a recon run (full-recon phase 11), with the standard tool:
+  gowitness (sensepost/gowitness v3) — headless Chrome, through Caido, with $HACKBOT_BB_HEADER.
+Falls back to bin/recon-shots (Playwright) when gowitness is missing or can't be forced through the proxy.
+
+Scope safety: gowitness follows redirects inside Chrome and can't block them. So hosts whose HTTP redirect
+(phase 5 `location`) leaves scope are NEVER given to gowitness — they go to bin/recon-shots, which stops at the
+out-of-scope hop and records `redirect_blocked`. Every URL passes bin/scope-check first (default-deny).
+
+Output (same format as recon-shots, so the C2 dashboard and recon-profile read it):
+  findings/recon/<apex>/shots/<file>.jpeg + shots/index.jsonl {url, final_url, status, title, shot, tool, ...}
+"""
+import json, os, re, shutil, subprocess, sys, urllib.parse
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROXY = os.environ.get("CAIDO_PROXY", "")
+BB = os.environ.get("HACKBOT_BB_HEADER", "")
+RPS = float(os.environ.get("HACKBOT_RPS", "2") or 2)
+
+
+def log(m): print(f"[recon-screens] {m}", file=sys.stderr)
+
+
+def gowitness_bin():
+    for c in (shutil.which("gowitness"), os.path.expanduser("~/go/bin/gowitness")):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK): return c
+    return None
+
+
+def gw_flags(gw):
+    """learn the installed version's flag names instead of assuming them"""
+    try: h = subprocess.run([gw, "scan", "file", "--help"], capture_output=True, text=True, timeout=20).stdout
+    except Exception: return None
+    has = lambda f: re.search(r"(?m)^\s+(-\w, )?" + re.escape(f) + r"\b", h) is not None
+    need = ["--chrome-proxy", "--screenshot-path", "--write-jsonl"]
+    if not all(has(f) for f in need): return None
+    return {"header": has("--chrome-header"), "jsonl_file": has("--write-jsonl-file"), "threads": has("--threads"),
+            "format": has("--screenshot-format"), "timeout": has("--timeout"), "file": has("--file"),
+            "skip_html": has("--skip-html"), "save_content": has("--save-content")}
+
+
+def scope_ok(hosts):
+    if not hosts: return set()
+    r = subprocess.run([os.path.join(HERE, "bin", "scope-check"), "-"], input="\n".join(sorted(hosts)), capture_output=True, text=True)
+    return {l.split()[1] for l in r.stdout.splitlines() if l.startswith("ALLOW")}
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    def opt(n, d):
+        if n in a: i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
+        return d
+    mx, tool, force = int(opt("--max", "400")), opt("--tool", "auto"), "--force" in a
+    apex = [x for x in a if not x.startswith("--")][0].lower()
+    if not PROXY: sys.exit("recon-screens: CAIDO_PROXY is not set — screenshots never bypass the proxy")
+    D = os.path.join(HERE, "findings", "recon", apex); SH = os.path.join(D, "shots"); os.makedirs(SH, exist_ok=True)
+    recs = []
+    for l in open(os.path.join(D, "http.jsonl"), errors="replace") if os.path.exists(os.path.join(D, "http.jsonl")) else []:
+        try: recs.append(json.loads(l))
+        except ValueError: pass
+    if not recs: sys.exit(f"recon-screens: no findings/recon/{apex}/http.jsonl — run full-recon phase 5 first")
+    idx = os.path.join(SH, "index.jsonl")
+    done = set()
+    if os.path.exists(idx) and not force:
+        for l in open(idx):
+            try: done.add(json.loads(l)["url"])
+            except (ValueError, KeyError): pass
+    elif force and os.path.exists(idx): os.remove(idx)
+    hosts = {urllib.parse.urlsplit(r.get("url", "")).hostname for r in recs} | \
+            {urllib.parse.urlsplit(r.get("location") or "").hostname for r in recs if (r.get("location") or "").startswith("http")}
+    ok = scope_ok({h for h in hosts if h})
+    gw_urls, pw_urls, seen = [], [], set()
+    for r in recs:
+        u = r.get("url") or ""; h = urllib.parse.urlsplit(u).hostname
+        if not u or u in seen or u in done or h not in ok: continue
+        seen.add(u)
+        loc = r.get("location") or ""
+        lh = urllib.parse.urlsplit(urllib.parse.urljoin(u, loc)).hostname if loc else None
+        (pw_urls if lh and lh != h and lh not in ok else gw_urls).append(u)
+    gw_urls, pw_urls = gw_urls[:mx], pw_urls[:max(0, mx - len(gw_urls))]
+    gw = gowitness_bin() if tool in ("auto", "gowitness") else None
+    fl = gw_flags(gw) if gw else None
+    if tool == "gowitness" and not fl: sys.exit("recon-screens: gowitness missing or too old (needs --chrome-proxy); run bin/install-recon-tools")
+    if not fl: pw_urls, gw_urls = pw_urls + gw_urls, []
+    log(f"{apex}: {len(gw_urls)} URLs -> gowitness, {len(pw_urls)} -> recon-shots"
+        + (" (redirects out of scope)" if fl and pw_urls else "") + (f"; {len(done)} already done" if done else ""))
+    if gw_urls:
+        lst = os.path.join(SH, ".gowitness.urls"); open(lst, "w").write("\n".join(gw_urls) + "\n")
+        out = os.path.join(SH, ".gowitness.jsonl")
+        if os.path.exists(out): os.remove(out)
+        p = PROXY if "://" in PROXY else "http://" + PROXY
+        cmd = [gw, "scan", "file", "-f" if not fl["file"] else "--file", lst, "--chrome-proxy", p, "--screenshot-path", SH, "--write-jsonl"]
+        if fl["jsonl_file"]: cmd += ["--write-jsonl-file", out]
+        if fl["header"] and ":" in BB: cmd += ["--chrome-header", BB]
+        if fl["threads"]: cmd += ["--threads", str(max(1, min(4, int(RPS))))]
+        if fl["format"]: cmd += ["--screenshot-format", "jpeg"]
+        if fl["timeout"]: cmd += ["--timeout", "25"]
+        log("running: " + " ".join(cmd[:2] + ["…", "--chrome-proxy", p, "--threads", str(max(1, min(4, int(RPS))))]))
+        r = subprocess.run(cmd, cwd=SH, capture_output=True, text=True)
+        if r.returncode != 0: log("gowitness exited %d: %s" % (r.returncode, (r.stderr or r.stdout)[-400:]))
+        src = out if os.path.exists(out) else os.path.join(SH, "gowitness.jsonl")
+        n = 0
+        with open(idx, "a") as f:
+            for l in open(src, errors="replace") if os.path.exists(src) else []:
+                try: g = json.loads(l)
+                except ValueError: continue
+                shot = g.get("file_name") or g.get("filename") or g.get("screenshot") or ""
+                if shot and not os.path.isabs(shot): shot = os.path.join(SH, os.path.basename(shot))
+                rec = {"url": g.get("url"), "final_url": g.get("final_url") or g.get("url"), "status": g.get("response_code") or g.get("status_code"),
+                       "title": (g.get("title") or "")[:300], "shot": shot if shot and os.path.exists(shot) else "", "tool": "gowitness",
+                       "tech": [t.get("value") if isinstance(t, dict) else t for t in (g.get("technologies") or [])][:20],
+                       "error": g.get("failed_reason") if g.get("failed") else ""}
+                fh = urllib.parse.urlsplit(rec["final_url"] or "").hostname
+                if fh and fh not in ok and fh not in scope_ok({fh}): rec["left_scope_via_js"] = fh   # recorded, not followed further
+                f.write(json.dumps(rec) + "\n"); n += 1
+        log(f"gowitness: {n} results")
+    if pw_urls:
+        lst = os.path.join(SH, ".playwright.urls"); open(lst, "w").write("\n".join(pw_urls) + "\n")
+        subprocess.run([os.path.join(HERE, "bin", "recon-shots"), apex, "--in", lst, "--max", str(len(pw_urls))])
+    shots = 0
+    for l in open(idx) if os.path.exists(idx) else []:
+        try: shots += bool(json.loads(l).get("shot"))
+        except ValueError: pass
+    log(f"done: {shots} screenshots in findings/recon/{apex}/shots/")
+
+
+if __name__ == "__main__":
+    main()

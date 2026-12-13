@@ -18,6 +18,7 @@ Each chapter is a checklist: exhaust it before calling a surface clean.
 | 11 | `11-gadgets-libraries.md` | script gadgets per framework, library sinks & CVEs, prototype pollution, DOM clobbering, toString chains, third-party tags |
 | 12 | `12-scriptless-css-dangling.md` | JS is dead: dangling markup, form hijacking/autofill, CSS exfil (selectors, @import chains, fonts, inline if()) |
 | 13 | `13-frontier-2023-2026.md` | newest events/APIs, sanitizer differentials, Unicode overflow/normalization/WorstFit, cookie sandwich & chaos, self-XSS escalation, CSPT, Next.js cache |
+| 14 | `14-underground.md` | lesser-known tricks + what the lab proved in current Chrome: ISO-2022-JP via meta, SVG-script entity decode, `<!--<script>` double-escape, SVG animate href, srcdoc entity handlers, rawtext mXSS (attr mXSS dead), CSP directive injection, PHP header drop, nonce leak + disk cache, Socket.IO/reCAPTCHA gadgets, DOMPurify 2026 config bugs, no-paren JS |
 
 ## The arsenal: `bin/xss-gadgets` (offline corpus, ~2,200 vectors)
 `csp` (paste a policy or `--file` headers → ranked bypasses + gadgets on allowlisted hosts) ·

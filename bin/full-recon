@@ -18,6 +18,28 @@
 #   8 params    parameter inventory + gf-style bug-class buckets
 #   9 nuclei    safe templates (no dos/fuzz/intrusive) through the proxy -> KB leads
 #  10 report    summary.md, KB leads, technique-library match, cheap-worker ranking
+#  11 shots     screenshots of every live host: gowitness through Caido (bin/recon-screens); hosts that
+#               redirect out of scope -> bin/recon-shots, which blocks the redirect
+#               — runs right after phase 5; then everything is pushed to the C2 (bin/c2, :5000)
+#  12 wellknown content-validated sweep for exposed files per app cluster: .git, .env, OpenAPI,
+#               GraphQL, actuator, OIDC, app links + stack-specific debug paths (bin/recon-wellknown)
+#  13 srcmaps   recover original source from JS source maps + Next.js build manifests, mine it for
+#               endpoints/routes/env names/internal hosts/dev comments/authz logic (bin/js-sourcemaps)
+#  15 deep      the recon automation skips (bin/recon-deep): lazy webpack/Vite chunks never loaded by the
+#               crawler, endpoints removed from the frontend (Wayback JS), SaaS tenants from TXT/SPF, SRV,
+#               NSEC zone-walkability, public names on private IPs, IPv6 on CDN hosts -> deep.md
+#  16 intel     internet-scan intel, no target traffic (bin/recon-intel): Shodan InternetDB ports/CVEs for every
+#               non-CDN IP (free), Shodan search by hostname/cert/favicon (SHODAN_API_KEY) -> origin IPs,
+#               Censys via uncover, urlscan.io names + leaked token-like URLs -> intel.md
+#  14 profile   snapshot + diff vs the previous run (bin/recon-diff) and one profile per app joining
+#               every output (bin/recon-profile) -> profiles.md, diff.md
+#  17 auth     authenticated mapping with the program's test accounts (bin/accounts, bin/recon-auth): katana as
+#               each account through Caido, no state-changing links, per-role diff -> auth.md; logged-in URLs feed 7/8/13.
+#               Skips itself when the program has no accounts.
+#  after 14     bin/recon-xss-targets -> xss.targets.md (hosts ranked by XSS surface, for xss-agent);
+#               bin/recon-rce-targets -> rce.targets.md (hosts ranked by code-execution surface, for rce-agent);
+#  at the end   bin/recon-check -> quality grade + what to fix (the agent must clear the blockers)
+# Order: 1,2,3,5,16,11,12,6,17,7,15,13,8,9,14,10
 #
 # Options:
 #   --phases 1,2,5     run only these phases
@@ -25,6 +47,8 @@
 #   --no-brute         skip DNS brute force / permutations
 #   --deep             bigger wordlists, recursive brute, deeper crawl
 #   --force            re-run phases whose output already exists
+#   --program SLUG     C2 program bucket (default: $HACKBOT_PROGRAM or scope.yaml `program:`)
+#   --no-c2            don't report progress / push results to the C2
 #
 # Every host/URL is filtered through bin/scope-check (default-deny). All HTTP to
 # targets goes through Caido ($CAIDO_PROXY) with $HACKBOT_BB_HEADER, rate-limited
@@ -32,8 +56,10 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
+# API keys for data sources (Shodan, Chaos, …) live in env.sh (gitignored); load them when run directly
+[ -f "$HERE/env.sh" ] && { set +u; source "$HERE/env.sh" >/dev/null 2>&1; set -u; }
 
-apex=""; PHASES="1,2,3,5,6,7,8,9,10"; PORTS=0; BRUTE=1; DEEP=0; FORCE=0
+apex=""; PHASES="1,2,3,5,16,11,12,6,17,7,15,13,8,9,14,10"; C2ON=1; PORTS=0; BRUTE=1; DEEP=0; FORCE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --phases) PHASES="$2"; shift ;;
@@ -41,12 +67,14 @@ while [ $# -gt 0 ]; do
     --no-brute) BRUTE=0 ;;
     --deep)   DEEP=1 ;;
     --force)  FORCE=1 ;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    --program) export HACKBOT_PROGRAM="$2"; shift ;;
+    --no-c2)  C2ON=0 ;;
+    -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d'; exit 0 ;;
     -*) echo "unknown option $1"; exit 2 ;;
     *)  apex="$1" ;;
   esac; shift
 done
-[ -z "$apex" ] && { echo "usage: full-recon <apex> [--phases 1,2] [--ports] [--no-brute] [--deep] [--force]"; exit 2; }
+[ -z "$apex" ] && { echo "usage: full-recon <apex> [--phases 1,2] [--ports] [--no-brute] [--deep] [--force] [--program SLUG] [--no-c2]"; exit 2; }
 [ "$PORTS" = 1 ] && PHASES="$PHASES,4"
 
 bin/scope-check "$apex" >/dev/null 2>&1 || {
@@ -70,6 +98,11 @@ log()  { printf '[full-recon %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG" 
 has()  { command -v "$1" >/dev/null 2>&1; }
 want() { case ",$PHASES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 done_() { [ "$FORCE" = 0 ] && [ -s "$1" ]; }
+# a phase counts as done only when it FINISHED cleanly (marker .done/<n>); a crash or failed tool = it re-runs
+mkdir -p "$OUT/.done" 2>/dev/null
+fresh() { [ "$FORCE" = 1 ] || [ ! -f "$OUT/.done/$1" ]; }
+PFAIL=","
+fail() { log "phase $1: FAILED — $2"; PFAIL="${PFAIL}$1,"; }
 inscope() { bin/scope-check - 2>/dev/null | awk '/^ALLOW/{print $2}'; }   # stdin hosts/urls -> allowed
 cnt()  { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 HDR=(); [ -n "${HACKBOT_BB_HEADER:-}" ] && HDR=(-H "$HACKBOT_BB_HEADER")   # array: header has spaces
@@ -91,9 +124,11 @@ log "=== full recon of $apex | phases=$PHASES rps=$RPS deep=$DEEP brute=$BRUTE =
 STARTED="$(date -u +%FT%TZ)"
 # live progress for the dashboard (bin/viewer -> Recon page)
 status() {  # status <phase-number> <name> <state>
+  case "$PFAIL" in *",$1,"*) [ "$3" = done ] && set -- "$1" "$2" failed ;; esac
   python3 -I - "$OUT/status.json" "$apex" "$STARTED" "$PHASES" "$1" "$2" "$3" <<'PY'
 import json,sys,os,time
 f,apex,started,phases,num,name,state=sys.argv[1:]
+if state=="done" and os.path.exists(os.path.join(os.path.dirname(f),".done")): open(os.path.join(os.path.dirname(f),".done",num),"w").write(time.strftime("%FT%TZ"))
 try: d=json.load(open(f))
 except Exception: d={}
 if d.get("started")!=started: d={"apex":apex,"started":started,"phases":phases,"done":[]}
@@ -101,7 +136,14 @@ d.update(current=name,phase=int(num),state=state,updated=time.strftime("%Y-%m-%d
 if state=="done" and name not in d["done"]: d["done"].append(name)
 json.dump(d,open(f+".tmp","w")); os.replace(f+".tmp",f)
 PY
+  _status_c2 "$@"
 }
+c2() { [ "$C2ON" = 1 ] && [ -x bin/c2 ] && timeout 20 bin/c2 "$@" >/dev/null 2>&1 || true; }
+c2push() { [ "$C2ON" = 1 ] && [ -x bin/c2 ] && timeout 120 bin/c2 push "$apex" 2>&1 | sed 's/^/[c2] /' >&2 || true; }
+_status_c2() { case "$3" in running) c2 event "$apex" "phase $2 started" --kind phase --phase "$2" --state running --started "$STARTED" ;;
+  done) c2 event "$apex" "phase $2 done" --kind phase --phase "$2" --state running --started "$STARTED" ;;
+  failed|aborted) c2 event "$apex" "phase $2 $3" --kind warn --phase "$2" --state "$3" ;;
+  complete) c2 event "$apex" "full-recon complete" --kind phase --phase report --state complete ;; esac; }
 trap 'status 0 aborted aborted' INT TERM
 status 0 start running
 
@@ -114,24 +156,33 @@ if want 3 || want 5 || want 6 || want 7 || want 9; then
     status 0 "proxy down" failed; exit 3
   fi
 fi
+nokeys=""; for v in SHODAN_API_KEY PDCP_API_KEY GITHUB_TOKEN; do [ -z "${!v:-}" ] && nokeys="$nokeys $v"; done
+grep -qE '^[a-z0-9_]+: *\[ *[^] ]' ~/.config/subfinder/provider-config.yaml 2>/dev/null || nokeys="$nokeys subfinder-providers"
+[ -n "$nokeys" ] && log "WARNING: keyed sources OFF:$nokeys — passive coverage is reduced (bin/recon-keys shows how to enable)"
 missing=""; for t in subfinder assetfinder dnsx puredns alterx naabu katana gau waybackurls jsluice nuclei; do has "$t" || missing="$missing $t"; done
 [ -x "$HTTPX" ] || missing="$missing httpx(pd)"
 [ -n "$missing" ] && log "missing (degraded, phases fall back):$missing — run bin/install-recon-tools"
 
 # ---------------------------------------------------------------- 1 passive
-if want 1 && ! done_ "$OUT/subs.passive.txt"; then
+if want 1 && fresh 1; then
   log "phase 1: passive subdomain enumeration"
   status 1 passive running
-  : > "$OUT/raw/passive.all"
-  has subfinder   && subfinder -d "$apex" -all -silent 2>/dev/null >> "$OUT/raw/passive.all"
-  has assetfinder && assetfinder --subs-only "$apex" 2>/dev/null >> "$OUT/raw/passive.all"
-  curl -sS --max-time 60 -A hackbot-recon "https://crt.sh/?q=%25.${apex}&output=json" 2>/dev/null \
-    | jq -r '.[].name_value' 2>/dev/null | sed 's/^\*\.//' >> "$OUT/raw/passive.all"
-  curl -sS --max-time 90 -A hackbot-recon \
-    "http://web.archive.org/cdx/search/cdx?url=*.${apex}&output=text&fl=original&collapse=urlkey&limit=50000" 2>/dev/null \
-    | sed -E 's#^[a-z]+://##; s#[:/?].*##' >> "$OUT/raw/passive.all"
-  [ -n "${PDCP_API_KEY:-}" ] && has chaos && chaos -d "$apex" -silent 2>/dev/null >> "$OUT/raw/passive.all"
-  [ -n "${GITHUB_TOKEN:-}" ] && has github-subdomains && github-subdomains -d "$apex" -t "$GITHUB_TOKEN" -raw 2>/dev/null >> "$OUT/raw/passive.all"
+  mkdir -p "$OUT/raw/src"; : > "$OUT/raw/passive.all"
+  src() { local n="$1"; shift; "$@" 2>/dev/null > "$OUT/raw/src/$n.txt"; cat "$OUT/raw/src/$n.txt" >> "$OUT/raw/passive.all"; }
+  has subfinder   && src subfinder subfinder -d "$apex" -all -silent
+  has assetfinder && src assetfinder assetfinder --subs-only "$apex"
+  crtsh() { for t in 1 2 3; do   # crt.sh is often slow / 502s: retry with backoff
+      out=$(curl -sS -f --max-time 90 -A hackbot-recon "https://crt.sh/?q=%25.${apex}&output=json" 2>/dev/null) && [ -n "$out" ] \
+        && { jq -r '.[].name_value' <<<"$out" 2>/dev/null | sed 's/^\*\.//'; return 0; }
+      sleep $((t*10)); done; return 1; }
+  src crtsh crtsh || fail 1 "crt.sh unreachable after 3 tries (certificate names missing)"
+  wbhosts() { curl -sS -f --max-time 120 -A hackbot-recon \
+    "http://web.archive.org/cdx/search/cdx?url=*.${apex}&output=text&fl=original&collapse=urlkey&limit=50000" | sed -E 's#^[a-z]+://##; s#[:/?].*##'; }
+  src wayback wbhosts
+  [ -n "${PDCP_API_KEY:-}" ] && has chaos && src chaos chaos -d "$apex" -silent
+  [ -n "${GITHUB_TOKEN:-}" ] && has github-subdomains && src github github-subdomains -d "$apex" -t "$GITHUB_TOKEN" -raw
+  for f in "$OUT"/raw/src/*.txt; do printf '%s\t%s\n' "$(basename "$f" .txt)" "$(sort -u "$f" | wc -l)"; done > "$OUT/raw/src/counts.tsv"
+  log "phase 1 sources: $(tr '\t\n' '= ' < "$OUT/raw/src/counts.tsv")"
   echo "$apex" >> "$OUT/raw/passive.all"
   tr 'A-Z' 'a-z' < "$OUT/raw/passive.all" | grep -E "(^|\.)${apex//./\\.}$" | grep -vE '[*@ ]' | sort -u > "$OUT/raw/passive.uniq"
   inscope < "$OUT/raw/passive.uniq" | sort -u > "$OUT/subs.passive.txt"
@@ -140,10 +191,12 @@ if want 1 && ! done_ "$OUT/subs.passive.txt"; then
 fi
 
 # ---------------------------------------------------------------- 2 dns
-if want 2 && ! done_ "$OUT/resolved.txt"; then
+if want 2 && fresh 2; then
   log "phase 2: DNS resolution, brute force, permutations"
   status 2 dns running
   cp "$OUT/subs.passive.txt" "$OUT/raw/dns.candidates" 2>/dev/null || echo "$apex" > "$OUT/raw/dns.candidates"
+  [ -s "$OUT/deep.hosts.txt" ] && cat "$OUT/deep.hosts.txt" >> "$OUT/raw/dns.candidates"   # SRV/NSEC names from phase 15
+  [ -s "$OUT/intel.hosts.txt" ] && cat "$OUT/intel.hosts.txt" >> "$OUT/raw/dns.candidates" # Shodan/urlscan names from phase 16
   if [ "$BRUTE" = 1 ] && [ -f "$WL" ]; then
     if has puredns && has massdns; then
       log "  brute: puredns ($(cnt "$WL") words, wildcard-filtered)"
@@ -184,7 +237,7 @@ if want 2 && ! done_ "$OUT/resolved.txt"; then
 fi
 
 # ---------------------------------------------------------------- 3 takeover
-if want 3 && ! done_ "$OUT/takeover.candidates.txt" && [ -s "$OUT/cnames.txt" ]; then
+if want 3 && fresh 3 && [ -s "$OUT/cnames.txt" ]; then
   log "phase 3: subdomain-takeover candidates"
   status 3 takeover running
   grep -iE 'amazonaws\.com|cloudfront\.net|azurewebsites|cloudapp|trafficmanager|blob\.core|herokuapp|herokudns|github\.io|gitlab\.io|netlify|vercel|surge\.sh|bitbucket\.io|ghost\.io|myshopify|zendesk|freshdesk|helpscout|readme\.io|statuspage|uservoice|unbounce|wpengine|pantheon|fly\.dev|webflow|wixdns|tumblr|fastly|cargo|teamwork|tilda|agilecrm|smartjob|intercom|launchrock|kinsta' \
@@ -206,7 +259,7 @@ if want 3 && ! done_ "$OUT/takeover.candidates.txt" && [ -s "$OUT/cnames.txt" ];
 fi
 
 # ---------------------------------------------------------------- 4 ports (opt-in)
-if want 4 && ! done_ "$OUT/ports.txt"; then
+if want 4 && fresh 4; then
   log "phase 4: port scan (opt-in) — non-CDN in-scope hosts only"
   status 4 ports running
   if [ -x "$HTTPX" ]; then
@@ -224,7 +277,7 @@ if want 4 && ! done_ "$OUT/ports.txt"; then
 fi
 
 # ---------------------------------------------------------------- 5 http
-if want 5 && ! done_ "$OUT/http.jsonl"; then
+if want 5 && fresh 5; then
   log "phase 5: HTTP probing through Caido (ports $WEBPORTS)"
   status 5 http running
   { cat "$OUT/resolved.txt"; [ -s "$OUT/ports.txt" ] && cat "$OUT/ports.txt"; } | sort -u > "$OUT/raw/probe.in"
@@ -245,10 +298,39 @@ if want 5 && ! done_ "$OUT/http.jsonl"; then
   status 5 http done
 fi
 
+# ---------------------------------------------------------------- 16 intel (Shodan / Censys / urlscan — no target traffic)
+if want 16 && fresh 16 && [ -s "$OUT/dns.jsonl" ]; then
+  log "phase 16: internet-scan intel (Shodan InternetDB${SHODAN_API_KEY:+ + search}, Censys, urlscan) — third parties only"
+  status 16 intel running
+  timeout 2400 python3 bin/recon-intel "$apex" --max-ips "$([ "$DEEP" = 1 ] && echo 5000 || echo 1500)" 2>&1 | tee -a "$LOG" >&2 || fail 16 "recon-intel exited non-zero"
+  status 16 intel done
+fi
+
+# ---------------------------------------------------------------- 11 shots (runs right after http)
+if want 11 && fresh 11 && [ -s "$OUT/live.txt" ]; then
+  log "phase 11: screenshots of $(cnt "$OUT/live.txt") live hosts (gowitness via Caido; out-of-scope redirects -> recon-shots)"
+  status 11 shots running
+  timeout 5400 python3 bin/recon-screens "$apex" --max "${HACKBOT_SHOTS_MAX:-$([ "$DEEP" = 1 ] && echo 1500 || echo 400)}" $([ "$FORCE" = 1 ] && echo --force) 2>&1 | tee -a "$LOG" >&2 || fail 11 "recon-screens exited non-zero (bin/install-recon-tools installs gowitness)"
+  log "phase 11: $(grep -c '"shot"' "$OUT/shots/index.jsonl" 2>/dev/null || echo 0) screenshots"
+  status 11 shots done
+  c2push   # hosts + stack + screenshots visible on the C2 while the slow phases run
+fi
+
+# ---------------------------------------------------------------- 12 well-known / exposed files (one per app cluster)
+if want 12 && fresh 12 && [ -s "$OUT/http.jsonl" ]; then
+  log "phase 12: well-known + exposed-file sweep (content-validated, one host per app cluster)"
+  status 12 wellknown running
+  timeout 5400 python3 bin/recon-wellknown "$apex" --max-hosts "$([ "$DEEP" = 1 ] && echo 600 || echo 150)" \
+    --budget "$([ "$DEEP" = 1 ] && echo 10000 || echo 2500)" 2>&1 | tee -a "$LOG" >&2 || fail 12 "recon-wellknown exited non-zero"
+  log "phase 12: $(cnt "$OUT/wellknown.jsonl") validated hits"
+  status 12 wellknown done
+  c2push
+fi
+
 # ---------------------------------------------------------------- 6 urls
 # GET-crawling can trigger state-changing links; never follow these
 DANGER='(logout|log-out|signout|sign-out|delete|remove|destroy|unsubscribe|deactivate|disable|revoke|cancel|purge|reset|terminate|shutdown|restart|wipe|drop)'
-if want 6 && ! done_ "$OUT/urls.txt"; then
+if want 6 && fresh 6; then
   log "phase 6: URL collection (live crawl + historical + robots/sitemap)"
   status 6 urls running
   : > "$OUT/raw/urls.crawl"; : > "$OUT/raw/urls.hist"
@@ -282,8 +364,20 @@ if want 6 && ! done_ "$OUT/urls.txt"; then
   status 6 urls done
 fi
 
+# ---------------------------------------------------------------- 17 auth (logged-in surface, before JS so its bundles get mined)
+if want 17 && fresh 17 && [ -s "$OUT/live.txt" ]; then
+  if python3 bin/accounts 2>/dev/null | grep -qv '^accounts: none'; then
+    log "phase 17: authenticated mapping with the program's test accounts"
+    status 17 auth running
+    timeout 4000 python3 bin/recon-auth "$apex" --depth "$([ "$DEEP" = 1 ] && echo 3 || echo 2)" 2>&1 | tee -a "$LOG" >&2 || fail 17 "recon-auth exited non-zero"
+    status 17 auth done
+  else
+    log "phase 17: no test accounts for this program (bin/accounts init) — logged-in surface NOT mapped"
+  fi
+fi
+
 # ---------------------------------------------------------------- 7 js + endpoint probe
-if want 7 && ! done_ "$OUT/js.endpoints.txt"; then
+if want 7 && fresh 7; then
   log "phase 7: JavaScript collection, endpoint extraction, endpoint probing"
   status 7 js running
   JSCAP=$([ "$DEEP" = 1 ] && echo 1500 || echo 400)
@@ -331,8 +425,29 @@ if want 7 && ! done_ "$OUT/js.endpoints.txt"; then
   status 7 js done
 fi
 
+# ---------------------------------------------------------------- 15 deep (before 13 so the hidden chunks get mined)
+if want 15 && fresh 15; then
+  log "phase 15: deep recon — hidden JS chunks, removed endpoints (Wayback JS), SaaS/SRV/DNSSEC, private-IP names, IPv6 on CDN"
+  status 15 deep running
+  timeout 3600 python3 bin/recon-deep "$apex" --max-chunks "$([ "$DEEP" = 1 ] && echo 1000 || echo 300)" \
+    --history-hosts "$([ "$DEEP" = 1 ] && echo 20 || echo 8)" 2>&1 | tee -a "$LOG" >&2 || fail 15 "recon-deep exited non-zero"
+  [ -s "$OUT/js.history.removed.txt" ] && cut -f1 "$OUT/js.history.removed.txt" >> "$OUT/js.endpoints.txt" && sort -u -o "$OUT/js.endpoints.txt" "$OUT/js.endpoints.txt"
+  status 15 deep done
+fi
+
+# ---------------------------------------------------------------- 13 source maps + JS source intel
+if want 13 && fresh 13 && [ -s "$OUT/js/index.tsv" ]; then
+  log "phase 13: source maps -> original source; mining endpoints/routes/env/internal hosts/dev notes"
+  status 13 srcmaps running
+  timeout 3600 python3 bin/js-sourcemaps "$apex" --max-guess "$([ "$DEEP" = 1 ] && echo 600 || echo 150)" 2>&1 | tee -a "$LOG" >&2 || fail 13 "js-sourcemaps exited non-zero"
+  # recovered endpoints feed the probe list of later runs and the param phase
+  [ -s "$OUT/js.src.endpoints.txt" ] && cat "$OUT/js.src.endpoints.txt" >> "$OUT/js.endpoints.txt" && sort -u -o "$OUT/js.endpoints.txt" "$OUT/js.endpoints.txt"
+  [ -x bin/secrets ] && [ -d "$OUT/js/src" ] && bin/secrets "$OUT/js/src" >> "$OUT/js.secrets.txt" 2>&1 || true
+  status 13 srcmaps done
+fi
+
 # ---------------------------------------------------------------- 8 params
-if want 8 && ! done_ "$OUT/params.txt"; then
+if want 8 && fresh 8; then
   log "phase 8: parameter inventory + bug-class buckets"
   status 8 params running
   cat "$OUT/urls.txt" "$OUT/js.endpoints.txt" 2>/dev/null | python3 -I -c '
@@ -360,7 +475,7 @@ for k,n in c.most_common(): print(f"{n}\t{k}")' > "$OUT/params.txt"
 fi
 
 # ---------------------------------------------------------------- 9 nuclei
-if want 9 && ! done_ "$OUT/nuclei.jsonl" && has nuclei && [ -s "$OUT/live.txt" ]; then
+if want 9 && fresh 9 && has nuclei && [ -s "$OUT/live.txt" ]; then
   log "phase 9: nuclei safe pass ($([ "$DEEP" = 1 ] && echo "full template set — slow" || echo "tech-aware + exposure/misconfig/takeover"))"
   status 9 nuclei running
   NSAFE=(-silent -rl "$RPS" -proxy "$PROXY" "${HDR[@]}" -exclude-tags dos,fuzz,intrusive,bruteforce -timeout 8 -mhe 15)
@@ -378,6 +493,24 @@ if want 9 && ! done_ "$OUT/nuclei.jsonl" && has nuclei && [ -s "$OUT/live.txt" ]
   fi
   log "phase 9: $(cnt "$OUT/nuclei.jsonl") nuclei signals"
   status 9 nuclei done
+fi
+
+# ---------------------------------------------------------------- 14 diff vs last run + app profiles (offline)
+if want 14; then
+  log "phase 14: snapshot + diff vs previous run, per-app profiles"
+  status 14 profile running
+  python3 bin/recon-diff "$apex" >/dev/null 2>>"$LOG" || fail 14 "recon-diff exited non-zero"
+  python3 bin/recon-profile "$apex" 2>&1 | tee -a "$LOG" >&2 || fail 14 "recon-profile exited non-zero"
+  python3 bin/recon-xss-targets "$apex" 2>&1 | tee -a "$LOG" >&2 || fail 14 "recon-xss-targets exited non-zero"
+  python3 bin/recon-rce-targets "$apex" 2>&1 | tee -a "$LOG" >&2 || fail 14 "recon-rce-targets exited non-zero"
+  # KB leads for high-value validated exposures (the agent still verifies impact before any report)
+  [ -s "$OUT/wellknown.jsonl" ] && jq -c 'select(.points >= 5)' "$OUT/wellknown.jsonl" 2>/dev/null | while read -r j; do
+    u=$(jq -r .url <<<"$j"); h=$(jq -r .host <<<"$j")
+    grep -qF "\"$u\"" findings/kb.jsonl 2>/dev/null && continue   # already a lead from an earlier run
+    bin/scope-check "$h" >/dev/null 2>&1 && bin/kb add --target "$h" --url "$u" --title "exposed: $(jq -r .check <<<"$j")" \
+      --class "$(jq -r .class <<<"$j")" --status lead --notes "full-recon phase 12: $(jq -r .evidence <<<"$j" | cut -c1-200)" >/dev/null 2>&1
+  done
+  status 14 profile done
 fi
 
 # ---------------------------------------------------------------- 10 report
@@ -402,7 +535,11 @@ if want 10; then
              "IPs:ips.txt" "CNAMEs:cnames.txt" "takeover candidates:takeover.candidates.txt" "open ports:ports.txt" \
              "live web services:live.txt" "new names from TLS SANs:san.new.txt" "401/403/5xx:interesting.status.txt" \
              "URLs:urls.txt" "URLs crawled live:urls.crawl.txt" "endpoints probed live:endpoints.jsonl" "JS files:js.urls.txt" "JS endpoints:js.endpoints.txt" "interesting JS endpoints:js.endpoints.interesting.txt" \
-             "parameters:params.txt" "nuclei signals:nuclei.jsonl"; do
+             "parameters:params.txt" "nuclei signals:nuclei.jsonl" "exposed files (validated):wellknown.jsonl" \
+             "source maps recovered:sourcemaps.jsonl" "routes (from source):js.src.routes.txt" "env var names:js.src.env.txt" \
+             "cloud refs:cloud.refs.txt" "endpoints removed from the frontend (Wayback JS):js.history.removed.txt" \
+             "names on private IPs:dns.internal.txt" "SaaS from TXT/SPF:dns.saas.txt" "new names from SRV/NSEC:deep.hosts.txt" \
+             "new names from Shodan/urlscan:intel.hosts.txt" "origin-IP candidates:intel.origins.txt" "services seen by Shodan:intel.ports.txt"; do
       echo "| ${p%%:*} | $(cnt "$OUT/${p##*:}") | \`${p##*:}\` |"
     done
     echo; echo "## Tech stack (top)"; echo '```'; head -20 "$OUT/tech.txt" 2>/dev/null; echo '```'
@@ -410,6 +547,10 @@ if want 10; then
     for f in "$OUT"/buckets/*.txt; do [ -f "$f" ] && echo "- $(basename "$f" .txt): $(cnt "$f")"; done
     echo; echo "## Takeover candidates"; echo '```'; head -20 "$OUT/takeover.candidates.txt" 2>/dev/null; echo '```'
     echo; echo "## 401/403/5xx (authz-bypass / error-leak material)"; echo '```'; head -25 "$OUT/interesting.status.txt" 2>/dev/null; echo '```'
+    echo; echo "## What changed since the last run"; sed -n '3,40p' "$OUT/diff.md" 2>/dev/null
+    echo; echo "## Internet-scan intel (phase 16): see intel.md"; sed -n '3,4p' "$OUT/intel.md" 2>/dev/null; grep '^## ' "$OUT/intel.md" 2>/dev/null
+    echo; echo "## Deep recon (phase 15): see deep.md"; grep -E '^## |^[0-9]+ |^\*\*' "$OUT/deep.md" 2>/dev/null | head -12
+    echo; echo "## Top app profiles: see profiles.md"; grep '^## ' "$OUT/profiles.md" 2>/dev/null | head -15
     echo; echo "## Disclosed techniques matching this stack"; echo '```'; head -15 "$OUT/techniques.txt" 2>/dev/null; echo '```'
   } > "$OUT/summary.md"
   if [ -s "$OUT/http.jsonl" ]; then
@@ -424,5 +565,8 @@ $compact" > "$OUT/ranked.md" 2>/dev/null || true
   status 10 report done
   cat "$OUT/summary.md" | head -30
 fi
-status 11 complete complete
-log "=== done: $OUT ==="
+c2push
+status 99 complete complete
+[ "$PFAIL" != "," ] && log "FAILED phases:${PFAIL//,/ } — re-run them: bin/full-recon $apex --phases $(echo "${PFAIL#,}" | sed 's/,$//')"
+log "=== done: $OUT ===  (dashboard: http://127.0.0.1:5000/)"
+python3 bin/recon-check "$apex" 2>&1 | tee -a "$LOG" >&2 || true

@@ -24,6 +24,8 @@ SOURCES=(
   "jsonbee|zigoo0/JSONBee|jsonp.txt"
   "script-gadgets|google/security-research-pocs|script-gadgets/repo;script-gadgets/bypasses.md"
   "patt|swisskyrepo/PayloadsAllTheThings|XSS Injection;Prototype Pollution;Client Side Path Traversal;DOM Clobbering"
+  "h5sc|cure53/H5SC|"
+  "tiny-xss|terjanq/Tiny-XSS-Payloads|"
 )
 
 mode="${1:-install}"

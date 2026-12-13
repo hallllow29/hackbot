@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# mission-control — the hackbot dashboard (Docker/Podman container on http://127.0.0.1:5000/)
+#   open      start it if needed, then open it in the browser      <- the one you want (= `hackbot dashboard`)
+#   up        build + start (restarts automatically)               down     stop it
+#   restart   rebuild + recreate (after changing bin/c2)           logs     follow its logs
+#   status    container + API health                               url      print the URL
+#   install   one-time: start on boot + "Hackbot Dashboard" in the app menu
+#   uninstall undo install                                         local    run without a container
+#   reset     archive the dashboard DB and start fresh
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$HERE"
+PORT="${HACKBOT_C2_PORT:-5000}"; URL="http://127.0.0.1:$PORT/"
+mkdir -p findings/c2 knowledge/reports && chmod 700 findings/c2
+[ -f scope.yaml ] || { echo "scope.yaml missing — copy scope.example.yaml to scope.yaml"; exit 1; }
+DC=(docker compose -f mission-control/docker-compose.yml)
+# rootless Docker/Podman maps container uid 0 -> YOU; rootful Docker needs your real uid to keep files yours
+if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then export HB_UID=0 HB_GID=0
+else export HB_UID="$(id -u)" HB_GID="$(id -g)"; fi
+export HACKBOT_C2_PORT="$PORT"
+PODMAN=0; docker info 2>/dev/null | grep -qi podman && PODMAN=1 || { [ -n "${DOCKER_HOST:-}" ] && [[ "$DOCKER_HOST" == *podman* ]] && PODMAN=1; } || true
+health() { curl -s --max-time 3 "${URL}api/health" >/dev/null 2>&1; }
+wait_up() { for _ in $(seq 1 40); do health && return 0; sleep 1; done; return 1; }
+up() {
+  command -v docker >/dev/null || { echo "docker/podman not installed — use: bin/mission-control local"; exit 1; }
+  "${DC[@]}" up -d --build "$@" >/dev/null 2>&1 || "${DC[@]}" up -d --build "$@"
+  wait_up && echo "mission control: $URL" || { echo "not healthy yet — bin/mission-control logs"; exit 1; }
+}
+browse() { xdg-open "$URL" >/dev/null 2>&1 & disown 2>/dev/null || echo "$URL"; }
+DESK="$HOME/.local/share/applications/hackbot-dashboard.desktop"
+case "${1:-open}" in
+  open)    health || up; browse ;;
+  up)      up ;;
+  down)    "${DC[@]}" down ;;
+  restart) up --force-recreate ;;
+  logs)    "${DC[@]}" logs -f --tail 100 ;;
+  status)  "${DC[@]}" ps; health && echo "API: up ($URL)" || echo "API: down — bin/mission-control open" ;;
+  url)     echo "$URL" ;;
+  install)
+    up
+    if [ "$PODMAN" = 1 ]; then
+      # rootless Podman has no daemon: podman-restart.service starts every restart=always container at login/boot
+      systemctl --user enable podman-restart.service >/dev/null 2>&1 && echo "boot: podman-restart.service enabled (starts the dashboard when you log in)"
+    else
+      systemctl is-enabled docker >/dev/null 2>&1 && echo "boot: docker.service is enabled — restart=always brings the dashboard back"
+    fi
+    mkdir -p "$(dirname "$DESK")"
+    cat > "$DESK" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Hackbot Dashboard
+Comment=Hackbot mission control — agents, recon reports, findings (localhost only)
+Exec=$HERE/bin/mission-control open
+Icon=utilities-system-monitor
+Terminal=false
+Categories=Development;Security;Network;
+DESKTOP
+    command -v update-desktop-database >/dev/null && update-desktop-database "$(dirname "$DESK")" >/dev/null 2>&1 || true
+    echo "app menu: 'Hackbot Dashboard' added ($DESK)"
+    echo "terminal: hackbot dashboard   (after: source ~/.bashrc)" ;;
+  uninstall)
+    rm -f "$DESK" && echo "app menu entry removed"
+    [ "$PODMAN" = 1 ] && systemctl --user disable podman-restart.service >/dev/null 2>&1 && echo "podman-restart.service disabled" || true ;;
+  local)   exec python3 bin/c2 serve --port "$PORT" --open ;;
+  reset)   HACKBOT_C2_PORT="$PORT" bin/c2 reset --yes ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
+esac

@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""recon-deep <apex> [--only chunks,history,dns] [--max-chunks 300] [--history-hosts 8] [--history-files 40] [--walk]
+
+The recon that automation usually skips (full-recon phase 15, runs after JS collection, before source maps):
+
+  chunks   Lazy-loaded webpack / Vite chunks the crawler never triggered. Reads the webpack runtime chunk-filename
+           function (`__webpack_require__.u`, webpack 4 `jsonpScriptSrc`) and Vite `__vite__mapDeps`/dynamic
+           imports in the collected JS, computes EVERY chunk URL, and downloads the ones not yet collected
+           (admin panels, internal tools, feature-flagged pages live here). They land in js/ + js/index.tsv, so
+           phase 13 (js-sourcemaps) mines them. Nothing from the target is executed — the runtime expression is
+           parsed, never evaluated.
+  history  Old JavaScript from the Wayback Machine for the top hosts: endpoints that USED to be in the frontend
+           but are gone now (removed from the UI ≠ removed from the server) -> js.history.removed.txt.
+           Talks to web.archive.org only (not the target), ~1 req/s, capped.
+  dns      Light DNS, no brute force (dig, ~40 queries): SaaS tenants from TXT verification records, SRV records
+           (autodiscover/sip/xmpp/ldap/kerberos -> new hosts), DNSSEC NSEC vs NSEC3 (NSEC = the whole zone is
+           walkable; walking needs --walk and program permission), plus offline from dns.jsonl: public names
+           resolving to PRIVATE IPs (internal naming map; reportable on some programs) and CDN hosts that also
+           have AAAA records (IPv6 often skips the WAF/CDN -> origin).
+
+Output: findings/recon/<apex>/deep.jsonl (one item per line: {kind, ...}) + deep.md (readable) +
+        js.history.removed.txt, dns.saas.txt, dns.internal.txt, deep.hosts.txt (new in-scope names for next run).
+Target HTTP: hbnet (scope-check, Caido, $HACKBOT_BB_HEADER, <= $HACKBOT_RPS, no redirects).
+"""
+import ipaddress, json, os, random, re, shutil, string, subprocess, sys, time, urllib.parse, urllib.request
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hbnet
+
+HERE = hbnet.HERE
+
+
+def log(m): print(f"[recon-deep] {m}", file=sys.stderr)
+
+
+def jl(p):
+    out = []
+    if os.path.exists(p):
+        for l in open(p, errors="replace"):
+            try: out.append(json.loads(l))
+            except ValueError: pass
+    return out
+
+
+# ------------------------------------------------------------------ chunks
+def _split_top(expr, sep="+"):
+    parts, depth, q, cur, i = [], 0, None, "", 0
+    while i < len(expr):
+        ch = expr[i]
+        if q:
+            cur += ch
+            if ch == "\\" and i + 1 < len(expr): cur += expr[i + 1]; i += 1
+            elif ch == q: q = None
+        elif ch in "\"'`": q = ch; cur += ch
+        elif ch in "([{": depth += 1; cur += ch
+        elif ch in ")]}": depth -= 1; cur += ch
+        elif ch == sep and depth == 0: parts.append(cur.strip()); cur = ""
+        else: cur += ch
+        i += 1
+    if cur.strip(): parts.append(cur.strip())
+    return parts
+
+
+OBJ_KV = re.compile(r"""(?:^|[{,])\s*(?:"([^"]+)"|'([^']+)'|([\w$]+))\s*:\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def _obj(src):
+    return {(a or b or c): (d if d is not None else e) for a, b, c, d, e in OBJ_KV.findall(src)}
+
+
+def _balanced(s, i, open_="{", close="}"):
+    """s[i] == open_ -> index after the matching close (quote-aware)"""
+    depth, q, j = 0, None, i
+    while j < len(s):
+        ch = s[j]
+        if q:
+            if ch == "\\": j += 1
+            elif ch == q: q = None
+        elif ch in "\"'`": q = ch
+        elif ch == open_: depth += 1
+        elif ch == close:
+            depth -= 1
+            if depth == 0: return j + 1
+        j += 1
+    return -1
+
+
+def chunk_names(expr, param):
+    """evaluate a webpack chunk-filename expression WITHOUT executing it -> {chunk_id: filename} or {}"""
+    parts = _split_top(expr)
+    maps, plan = [], []
+    for p in parts:
+        p = p.strip()
+        while p.startswith("(") and p.endswith(")") and _balanced(p, 0, "(", ")") == len(p): p = p[1:-1].strip()
+        if re.fullmatch(r"\"[^\"]*\"|'[^']*'", p): plan.append(("lit", p[1:-1])); continue
+        if p == param: plan.append(("id", None)); continue
+        m = re.fullmatch(r"(\{.*\})\s*\[\s*" + re.escape(param) + r"\s*\](?:\s*\|\|\s*(" + re.escape(param) + r"|\"[^\"]*\"))?", p, re.S)
+        if m:
+            d = _obj(m.group(1)); maps.append(d)
+            fb = m.group(2)
+            plan.append(("map", (d, None if fb is None else ("id" if fb == param else fb.strip('"'))))); continue
+        if re.fullmatch(r"[\w$]+\.(p|miniCssF)", p): plan.append(("lit", "")); continue   # publicPath handled separately
+        return {}   # something we don't understand: refuse rather than guess
+    ids = set().union(*[set(d) for d in maps]) if maps else set()
+    out = {}
+    for cid in ids:
+        s = ""
+        for kind, v in plan:
+            if kind == "lit": s += v
+            elif kind == "id": s += cid
+            else:
+                d, fb = v
+                if cid in d: s += d[cid]
+                elif fb == "id": s += cid
+                elif fb is not None: s += fb
+                else: s = None; break
+        if s and re.fullmatch(r"[\w./@~-]{1,200}\.m?js", s) and ".." not in s: out[cid] = s.lstrip("/")
+    return out
+
+
+U_FN = [re.compile(r"\.u\s*=\s*(?:function\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s*|\(?\s*([\w$]+)\s*\)?\s*=>\s*)"),
+        re.compile(r"function\s+jsonpScriptSrc\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s*")]
+PUBLIC_PATH = re.compile(r"\.p\s*=\s*\"([^\"]{0,120})\"")
+VITE_DEPS = re.compile(r"""["'`]((?:/?[\w@~./-]*/)?[\w@~.-]+-[\w-]{8}\.m?js)["'`]""")
+
+
+def find_runtime_chunks(txt):
+    """-> list of (filenames, public_path)"""
+    res = []
+    for rx in U_FN:
+        for m in rx.finditer(txt):
+            param = next(g for g in m.groups() if g)
+            start = m.end()
+            # expression ends at the first top-level ';' or '}' (function body end)
+            depth, q, j = 0, None, start
+            while j < len(txt) and j - start < 200000:
+                ch = txt[j]
+                if q:
+                    if ch == "\\": j += 1
+                    elif ch == q: q = None
+                elif ch in "\"'`": q = ch
+                elif ch in "([{": depth += 1
+                elif ch in ")]}":
+                    if depth == 0: break
+                    depth -= 1
+                elif ch in ";," and depth == 0: break
+                j += 1
+            names = chunk_names(txt[start:j], param)
+            if names:
+                pp = PUBLIC_PATH.search(txt)
+                res.append((sorted(set(names.values())), pp.group(1) if pp else None))
+    return res
+
+
+def do_chunks(D, apex, mx, items):
+    idx = os.path.join(D, "js", "index.tsv")
+    if not os.path.exists(idx): log("chunks: no js/index.tsv (phase 7 first)"); return
+    have_urls, rows = set(), []
+    for l in open(idx, errors="replace"):
+        if "\t" in l:
+            f, u = l.rstrip("\n").split("\t", 1); rows.append((f, u)); have_urls.add(u.split("?")[0])
+    cand = {}   # url -> source bundle
+    for f, u in rows:
+        p = os.path.join(D, "js", f)
+        try: txt = open(p, errors="replace").read(8_000_000)
+        except OSError: continue
+        sp = urllib.parse.urlsplit(u); origin = f"{sp.scheme}://{sp.netloc}"
+        bdir = u.split("?")[0].rsplit("/", 1)[0] + "/"
+        for names, pp in find_runtime_chunks(txt):
+            items.append({"kind": "webpack-runtime", "bundle": u, "chunks": len(names), "public_path": pp})
+            for n in names:
+                bases = [urllib.parse.urljoin(origin + "/", pp)] if pp and pp != "auto" else [origin + "/", bdir]
+                cand.setdefault(n, (bases, u))
+        if "__vite__mapDeps" in txt or "import(" in txt:
+            for n in set(VITE_DEPS.findall(txt)):
+                cand.setdefault(n, ([bdir, origin + "/"], u))
+    todo = []
+    for n, (bases, src) in cand.items():
+        urls = [urllib.parse.urljoin(b, n) for b in bases]
+        if any(x in have_urls for x in urls): continue
+        todo.append((n, urls, src))
+    log(f"chunks: {len(cand)} chunk files referenced by runtimes/imports, {len(todo)} never collected; fetching up to {mx}")
+    got = 0
+    with open(idx, "a") as fi:
+        for n, urls, src in todo[:mx]:
+            for url in dict.fromkeys(urls):
+                r = hbnet.get(url, max_bytes=6_000_000)
+                if r is None: break                      # out of scope
+                st, h, body = r
+                if st == 200 and body and b"<html" not in body[:300].lower():
+                    fn = "chunk_" + re.sub(r"[^\w.-]", "_", n)[-120:]
+                    open(os.path.join(D, "js", fn), "wb").write(body)
+                    fi.write(f"{fn}\t{url}\n"); got += 1
+                    items.append({"kind": "chunk", "url": url, "from": src, "bytes": len(body)})
+                    break
+    items.append({"kind": "chunks-summary", "referenced": len(cand), "uncollected": len(todo), "fetched": got})
+    log(f"chunks: fetched {got} hidden chunks into js/ (phase 13 mines them)")
+
+
+# ------------------------------------------------------------------ history (Wayback)
+EP_RX = re.compile(r"""["'`](/(?:api|v\d|graphql|internal|admin|rest|rpc|service|gateway|auth|oauth|account|user|users|manage|debug|private)[\w/{}:.$-]{0,160})["'`]""", re.I)
+
+
+def wb(url, timeout=25):
+    time.sleep(1.0)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 hackbot-recon"})
+        with urllib.request.urlopen(req, timeout=timeout) as r: return r.read(6_000_000)
+    except Exception: return b""
+
+
+def do_history(D, apex, nhosts, nfiles, items):
+    prof = jl(os.path.join(D, "profiles.jsonl"))
+    hosts = [p.get("host") for p in sorted(prof, key=lambda x: -(x.get("profile_score") or 0)) if p.get("host")]
+    if not hosts: hosts = [urllib.parse.urlsplit(r.get("url", "")).hostname for r in jl(os.path.join(D, "http.jsonl"))]
+    hosts = [h for h in dict.fromkeys(hosts) if h][:nhosts]
+    cur = set()
+    for f in ("js.endpoints.txt", "js.src.endpoints.txt"):
+        p = os.path.join(D, f)
+        if os.path.exists(p):
+            for l in open(p, errors="replace"):
+                cur.add(urllib.parse.urlsplit(l.strip()).path.rstrip("/") if "://" in l else l.strip().split("?")[0].rstrip("/"))
+    removed = {}
+    for h in hosts:
+        q = (f"https://web.archive.org/cdx/search/cdx?url={urllib.parse.quote(h)}/*&output=json&fl=timestamp,original,digest"
+             f"&filter=statuscode:200&filter=original:.*%5C.js(%5C?.*)?$&collapse=digest&limit=400")
+        raw = wb(q)
+        try: rows = json.loads(raw or b"[]")[1:]
+        except ValueError: rows = []
+        # oldest distinct bundles first: those are the ones whose endpoints may have disappeared
+        rows.sort(key=lambda r: r[0])
+        seen, n = set(), 0
+        for ts, orig, dg in rows:
+            base = re.sub(r"[.-][0-9a-f]{6,}(?=\.)", "", urllib.parse.urlsplit(orig).path)
+            if base in seen and n > nfiles // 2: continue
+            seen.add(base); n += 1
+            if n > nfiles: break
+            body = wb(f"https://web.archive.org/web/{ts}id_/{orig}").decode("utf-8", "replace")
+            for ep in set(EP_RX.findall(body)):
+                e = ep.split("?")[0].rstrip("/")
+                if e and e not in cur: removed.setdefault((h, e), (ts[:8], orig))
+        log(f"history: {h}: {n} archived JS files read")
+    with open(os.path.join(D, "js.history.removed.txt"), "w") as f:
+        for (h, e), (ts, orig) in sorted(removed.items()):
+            f.write(f"https://{h}{e}\t# in JS archived {ts}: {orig}\n")
+            items.append({"kind": "removed-endpoint", "url": f"https://{h}{e}", "seen": ts, "js": orig})
+    items.append({"kind": "history-summary", "hosts": len(hosts), "removed": len(removed)})
+    log(f"history: {len(removed)} endpoints were in old JS but not in today's -> js.history.removed.txt")
+
+
+# ------------------------------------------------------------------ dns
+SAAS = {"atlassian-domain-verification": "Atlassian (Jira/Confluence)", "google-site-verification": "Google Workspace / Search Console",
+        "MS=": "Microsoft 365", "docusign": "DocuSign", "facebook-domain-verification": "Meta Business", "adobe-idp-site-verification": "Adobe",
+        "apple-domain-verification": "Apple", "zoom-domain-verification": "Zoom", "slack-domain-verification": "Slack",
+        "stripe-verification": "Stripe", "hubspot": "HubSpot", "_github-challenge": "GitHub org", "openai-domain-verification": "OpenAI",
+        "okta": "Okta", "onelogin": "OneLogin", "duo_sso": "Duo SSO", "atlassian-sending": "Atlassian email", "miro-verification": "Miro",
+        "notion": "Notion", "dropbox-domain-verification": "Dropbox", "cisco-ci-domain-verification": "Cisco Webex", "workplace-domain-verification": "Workplace",
+        "globalsign": "GlobalSign", "pardot": "Salesforce Pardot", "salesforce": "Salesforce", "sendgrid": "SendGrid", "mailchimp": "Mailchimp",
+        "brevo-code": "Brevo", "twilio": "Twilio", "postman-domain-verification": "Postman (team workspace!)", "figma": "Figma",
+        "canva-site-verification": "Canva", "airtable": "Airtable", "webexdomainverification": "Webex", "citrix-verification-code": "Citrix",
+        "knowbe4": "KnowBe4", "teamviewer": "TeamViewer", "jamf": "Jamf", "logmein": "LogMeIn", "smartsheet": "Smartsheet", "box-domain-verification": "Box",
+        "include:spf.protection.outlook.com": "Microsoft 365 mail", "include:_spf.google.com": "Google mail", "include:mailgun.org": "Mailgun",
+        "include:amazonses.com": "Amazon SES", "include:servers.mcsv.net": "Mailchimp", "include:sendgrid.net": "SendGrid", "include:_spf.salesforce.com": "Salesforce",
+        "include:zendesk.com": "Zendesk", "include:mail.zendesk.com": "Zendesk", "include:spf.mandrillapp.com": "Mandrill", "include:helpscoutemail.com": "Help Scout",
+        "include:_spf.atlassian.net": "Atlassian", "include:spf.freshdesk.com": "Freshdesk", "include:servers.outfunnel.com": "Outfunnel"}
+SRV = ["_autodiscover._tcp", "_sip._tls", "_sip._tcp", "_sipfederationtls._tcp", "_xmpp-client._tcp", "_xmpp-server._tcp", "_ldap._tcp",
+       "_kerberos._tcp", "_kerberos._udp", "_kpasswd._tcp", "_gc._tcp", "_caldav._tcp", "_caldavs._tcp", "_carddav._tcp", "_carddavs._tcp",
+       "_imaps._tcp", "_submission._tcp", "_pop3s._tcp", "_matrix._tcp", "_minecraft._tcp", "_vlmcs._tcp", "_jabber._tcp", "_h323cs._tcp",
+       "_collab-edge._tls", "_cisco-uds._tcp", "_mysqlsrv._tcp", "_ftp._tcp", "_http._tcp", "_https._tcp", "_ntp._udp", "_puppet._tcp",
+       "_mongodb._tcp", "_kafka._tcp", "_vpn._tcp", "_openvpn._udp", "_rdp._tcp", "_ssh._tcp", "_git._tcp"]
+
+
+def dig(*a, timeout=6):
+    try: return subprocess.run(["dig", "+time=3", "+tries=1", *a], capture_output=True, text=True, timeout=timeout).stdout
+    except Exception: return ""
+
+
+def private(ip):
+    try:
+        x = ipaddress.ip_address(ip)
+        return x.is_private or x.is_loopback or x.is_link_local or x.is_reserved or (x.version == 4 and x in ipaddress.ip_network("100.64.0.0/10"))
+    except ValueError: return False
+
+
+def do_dns(D, apex, walk, items):
+    new_hosts = set()
+    # offline: private IPs + AAAA on CDN hosts
+    dnsj = jl(os.path.join(D, "dns.jsonl"))
+    cdn = {urllib.parse.urlsplit(r.get("url", "")).hostname for r in jl(os.path.join(D, "http.jsonl")) if r.get("cdn") or r.get("cdn_name")}
+    internal = {}
+    for r in dnsj:
+        h = r.get("host")
+        for ip in (r.get("a") or []) + (r.get("aaaa") or []):
+            if private(ip): internal.setdefault(h, set()).add(ip)
+        if h in cdn and r.get("aaaa"):
+            items.append({"kind": "ipv6-on-cdn-host", "host": h, "aaaa": r["aaaa"][:4],
+                          "why": "CDN host also has AAAA — check whether IPv6 reaches the origin without the WAF/CDN"})
+    with open(os.path.join(D, "dns.internal.txt"), "w") as f:
+        for h, ips in sorted(internal.items()):
+            f.write(f"{h}\t{','.join(sorted(ips))}\n")
+            items.append({"kind": "private-ip-in-public-dns", "host": h, "ips": sorted(ips)})
+    if not shutil.which("dig"):
+        log("dns: dig not installed — only offline checks ran"); return new_hosts
+    # TXT / SPF / DMARC -> SaaS tenants
+    txt = dig("+short", "TXT", apex) + dig("+short", "TXT", "_dmarc." + apex)
+    saas = {}
+    for line in txt.splitlines():
+        low = line.lower()
+        for k, v in SAAS.items():
+            if k.lower() in low: saas.setdefault(v, line.strip()[:160])
+        for inc in re.findall(r"include:([\w.-]+)", line): saas.setdefault("SPF include " + inc, inc)
+    with open(os.path.join(D, "dns.saas.txt"), "w") as f:
+        for k, v in sorted(saas.items()):
+            f.write(f"{k}\t{v}\n"); items.append({"kind": "saas", "service": k, "record": v})
+    # SRV
+    for s in SRV:
+        out = dig("+short", "SRV", f"{s}.{apex}")
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 4:
+                tgt = parts[3].rstrip(".").lower()
+                items.append({"kind": "srv", "name": f"{s}.{apex}", "target": tgt, "port": parts[2]})
+                if tgt and tgt != ".": new_hosts.add(tgt)
+    # NSEC / NSEC3
+    rnd = "".join(random.choice(string.ascii_lowercase) for _ in range(14)) + "." + apex
+    auth = dig("+dnssec", "+noall", "+authority", rnd, "A")
+    mode = "NSEC3" if " NSEC3 " in auth or "\tNSEC3\t" in auth else "NSEC" if re.search(r"\sNSEC\s", auth) else "none"
+    items.append({"kind": "dnssec", "mode": mode, "walkable": mode == "NSEC",
+                  "why": "NSEC: every name in the zone can be listed (ldns-walk / nmap dns-nsec-enum)" if mode == "NSEC" else
+                         "NSEC3: hashed names; offline cracking of hashes (nsec3map) possible" if mode == "NSEC3" else "unsigned zone"})
+    if mode == "NSEC" and walk:
+        name, seen = apex, set()
+        for _ in range(3000):
+            out = dig("+short", "NSEC", name)
+            nxt = out.split()[0].rstrip(".").lower() if out.split() else ""
+            if not nxt or nxt in seen or nxt == apex: break
+            seen.add(nxt); new_hosts.add(nxt); name = nxt
+        items.append({"kind": "nsec-walk", "names": len(seen)})
+        log(f"dns: NSEC walk listed {len(seen)} names")
+    return new_hosts
+
+
+# ------------------------------------------------------------------ report
+def write_md(D, apex, items):
+    by = {}
+    for it in items: by.setdefault(it["kind"], []).append(it)
+    L = [f"# Deep recon — {apex}", ""]
+    s = (by.get("chunks-summary") or [{}])[0]
+    if s:
+        L += ["## Hidden JS chunks", f"{s.get('referenced', 0)} lazy-loaded chunks referenced by the bundles, {s.get('uncollected', 0)} never loaded by the crawler, "
+              f"**{s.get('fetched', 0)} fetched** (mined in phase 13 — check js.src.routes.txt / js.src.endpoints.txt for admin/internal pages).", ""]
+        for c in by.get("chunk", [])[:30]: L.append(f"- {c['url']}")
+        L.append("")
+    s = (by.get("history-summary") or [{}])[0]
+    if s:
+        L += ["## Endpoints removed from the frontend", f"{s.get('removed', 0)} endpoints appear in archived JS of {s.get('hosts', 0)} top hosts but not in today's JS. "
+              "Removed from the UI is not removed from the server — test them (old versions often skip newer authz).", ""]
+        for r in by.get("removed-endpoint", [])[:60]: L.append(f"- {r['url']}  _(JS from {r['seen']})_")
+        L.append("")
+    if by.get("private-ip-in-public-dns"):
+        L += ["## Public names that resolve to private IPs", "Internal naming map; on some programs reportable as info disclosure (low). Useful for SSRF targets.", ""]
+        for r in by["private-ip-in-public-dns"][:80]: L.append(f"- {r['host']} → {', '.join(r['ips'])}")
+        L.append("")
+    if by.get("ipv6-on-cdn-host"):
+        L += ["## CDN hosts with IPv6 records (origin/WAF bypass candidates)", ""]
+        for r in by["ipv6-on-cdn-host"][:40]: L.append(f"- {r['host']} AAAA {', '.join(r['aaaa'])}")
+        L.append("")
+    if by.get("saas"):
+        L += ["## SaaS the company uses (TXT/SPF/DMARC)", "Check each for tenant misconfig: open signup with company email, public boards/spaces, stale verification records.", ""]
+        for r in by["saas"]: L.append(f"- **{r['service']}** — `{r['record']}`")
+        L.append("")
+    if by.get("srv"):
+        L += ["## SRV records", ""] + [f"- {r['name']} → {r['target']}:{r['port']}" for r in by["srv"]] + [""]
+    for r in by.get("dnssec", []):
+        L += ["## DNSSEC", r["why"], ""]
+    open(os.path.join(D, "deep.md"), "w").write("\n".join(L) + "\n")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    def opt(n, d):
+        if n in a: i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
+        return d
+    only = set(opt("--only", "chunks,history,dns").split(","))
+    mxc, nh, nf = int(opt("--max-chunks", "300")), int(opt("--history-hosts", "8")), int(opt("--history-files", "40"))
+    walk = "--walk" in a
+    apex = [x for x in a if not x.startswith("--")][0].lower()
+    D = os.path.join(HERE, "findings", "recon", apex)
+    if not os.path.isdir(D): sys.exit(f"recon-deep: no findings/recon/{apex} — run full-recon first")
+    items = []
+    if "chunks" in only: hbnet.need_proxy(); do_chunks(D, apex, mxc, items)
+    if "history" in only: do_history(D, apex, nh, nf, items)
+    if "dns" in only:
+        nh_ = do_dns(D, apex, walk, items)
+        ok = hbnet.allowed(nh_) if nh_ else set()
+        known = set(open(os.path.join(D, "resolved.txt")).read().split()) if os.path.exists(os.path.join(D, "resolved.txt")) else set()
+        fresh = sorted(ok - known)
+        if fresh:
+            open(os.path.join(D, "deep.hosts.txt"), "w").write("\n".join(fresh) + "\n")
+            log(f"dns: {len(fresh)} NEW in-scope names (deep.hosts.txt) — they're probed on the next full-recon run")
+    with open(os.path.join(D, "deep.jsonl"), "w") as f:
+        for it in items: f.write(json.dumps(it) + "\n")
+    write_md(D, apex, items)
+    log(f"done: deep.md ({len(items)} items)")
+
+
+if __name__ == "__main__":
+    main()

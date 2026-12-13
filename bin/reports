@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""
+reports — a local SQLite library of bug bounty reports: publicly DISCLOSED HackerOne reports + your own.
+
+  reports index                 download the public index of disclosed HackerOne reports
+                                (one CSV from github.com/reddelexc/hackerone-reports, ~2 MB, ~15k reports)
+  reports fetch [--class xss] [--limit N] [--delay 3] [--min-bounty 0]
+                                download the full write-up of each report, one at a time, politely
+                                (resumable: Ctrl-C any time, run again to continue; best-paid first)
+  reports import-own            import YOUR reports (findings/{reports,validated,candidates} + archive/*/findings/…)
+  reports search <words> [--class xss] [--type stored|reflected|dom|generic] [--own] [--limit 20]
+  reports show <id>             print one report (e.g. H1-1212067, OWN-f-0055)
+  reports stats
+
+DB: knowledge/reports/reports.db (gitignored, private). The dashboard reads it (Reports page) and the
+xss-agent searches it before testing ("how did others get XSS on <tech>?").
+
+Contacts only github.com (index) and hackerone.com/reports/<id>.json (public disclosed reports) — never a target.
+"""
+import sys, os, re, json, csv, io, time, random, sqlite3, glob, urllib.request, urllib.error
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB = os.environ.get("HACKBOT_REPORTS_DB") or os.path.join(ROOT, "knowledge", "reports", "reports.db")
+INDEX_URL = "https://raw.githubusercontent.com/reddelexc/hackerone-reports/master/data.csv"
+UA = "hackbot-report-library/1.0 (personal research; 1 request every few seconds)"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS reports(
+  id TEXT PRIMARY KEY, source TEXT, url TEXT, program TEXT, title TEXT, weakness TEXT,
+  class TEXT, subtype TEXT, severity TEXT, cvss REAL, bounty REAL, upvotes INTEGER,
+  submitted_at TEXT, disclosed_at TEXT, asset TEXT, asset_type TEXT, attachments TEXT,
+  body TEXT, status TEXT DEFAULT 'indexed', error TEXT, fetched_at REAL, path TEXT);
+CREATE INDEX IF NOT EXISTS r_class ON reports(class, subtype);
+CREATE VIRTUAL TABLE IF NOT EXISTS reports_fts USING fts5(id UNINDEXED, title, body, program, asset, weakness,
+  tokenize="unicode61 tokenchars '-_.<>/='");
+"""
+
+def db():
+    os.makedirs(os.path.dirname(DB), exist_ok=True)
+    c = sqlite3.connect(DB); c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=DELETE")          # rollback journal: the dashboard can read it from a read-only mount
+    c.executescript(SCHEMA); return c
+
+def fts_sync(c, rid):
+    r = c.execute("SELECT id,title,body,program,asset,weakness FROM reports WHERE id=?", (rid,)).fetchone()
+    c.execute("DELETE FROM reports_fts WHERE id=?", (rid,))
+    if r: c.execute("INSERT INTO reports_fts(id,title,body,program,asset,weakness) VALUES(?,?,?,?,?,?)",
+                    tuple(r[k] or "" for k in ("id", "title", "body", "program", "asset", "weakness")))
+
+CLASSES = [  # (class, regex over weakness/title)  — first match wins
+    ("xss", r"xss|cross[- ]site scripting|script-related html"),
+    ("ssrf", r"ssrf|server-side request forgery"),
+    ("sqli", r"sql injection|sqli"),
+    ("rce", r"code injection|command injection|remote code|\brce\b|deseriali"),
+    ("idor", r"idor|insecure direct object"),
+    ("access-control", r"access control|authori[sz]ation|privilege"),
+    ("auth", r"authentication|session|password|2fa|mfa|oauth|saml|jwt"),
+    ("csrf", r"csrf|cross-site request forgery"),
+    ("open-redirect", r"open redirect|url redirection"),
+    ("takeover", r"takeover"),
+    ("info-disclosure", r"information disclosure|information exposure|sensitive"),
+    ("xxe", r"xxe|xml external"),
+    ("ssti", r"template injection|ssti"),
+    ("logic", r"business logic|race condition"),
+    ("dos", r"denial of service|\bdos\b|resource consumption"),
+    ("memory", r"overflow|use after free|memory"),
+]
+def classify(weak, title=""):
+    s = f"{weak} {title}".lower()
+    cls = next((c for c, rx in CLASSES if re.search(rx, s)), "other")
+    sub = ""
+    if cls == "xss":
+        sub = ("stored" if "stored" in s else "dom" if re.search(r"\bdom\b", s) else "reflected" if "reflected" in s
+               else "blind" if "blind" in s else "generic")
+    return cls, sub
+
+def get(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r: return r.read()
+
+def flags(argv, spec):
+    out, pos, i = dict(spec), [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a.startswith("--") and a[2:] in spec:
+            if isinstance(spec[a[2:]], bool): out[a[2:]] = True
+            else: i += 1; out[a[2:]] = type(spec[a[2:]])(argv[i])
+        else: pos.append(a)
+        i += 1
+    return out, pos
+
+# ---------------------------------------------------------------- index
+def cmd_index(argv):
+    o, _ = flags(argv, {"csv": ""})
+    raw = open(o["csv"], "rb").read() if o["csv"] else get(INDEX_URL, 60)
+    c = db(); n = new = 0
+    for r in csv.DictReader(io.StringIO(raw.decode("utf-8", "replace"))):
+        m = re.search(r"reports/(\d+)", r.get("link", ""))
+        if not m: continue
+        rid = "H1-" + m.group(1); cls, sub = classify(r.get("vuln_type", ""), r.get("title", ""))
+        ex = c.execute("SELECT status FROM reports WHERE id=?", (rid,)).fetchone()
+        try: bounty = float(r.get("bounty") or 0)
+        except ValueError: bounty = 0.0
+        if ex:   # keep fetched bodies; refresh the cheap columns
+            c.execute("UPDATE reports SET upvotes=?, bounty=MAX(COALESCE(bounty,0),?) WHERE id=?", (int(r.get("upvotes") or 0), bounty, rid))
+        else:
+            c.execute("""INSERT INTO reports(id,source,url,program,title,weakness,class,subtype,bounty,upvotes,status)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,'indexed')""",
+                      (rid, "hackerone", "https://hackerone.com/reports/" + m.group(1), r.get("program", ""), r.get("title", ""),
+                       r.get("vuln_type", ""), cls, sub, bounty, int(r.get("upvotes") or 0)))
+            fts_sync(c, rid); new += 1
+        n += 1
+    c.commit()
+    x = c.execute("SELECT COUNT(*) FROM reports WHERE source='hackerone' AND class='xss'").fetchone()[0]
+    print(f"index: {n} disclosed reports ({new} new), {x} of them XSS. Next: bin/reports fetch --class xss")
+
+# ---------------------------------------------------------------- fetch
+def cmd_fetch(argv):
+    o, _ = flags(argv, {"class": "xss", "limit": 0, "delay": 3.0, "min-bounty": 0.0, "retry-errors": False})
+    if o["delay"] < 1.5: sys.exit("reports: --delay below 1.5 s is not allowed (be polite to hackerone.com)")
+    c = db()
+    sts = ("indexed", "error") if o["retry-errors"] else ("indexed",)
+    q = f"""SELECT id FROM reports WHERE source='hackerone' AND status IN ({','.join('?'*len(sts))}) AND COALESCE(bounty,0)>=?
+            {"AND class=?" if o["class"] != "all" else ""} ORDER BY bounty DESC, upvotes DESC"""
+    args = list(sts) + [o["min-bounty"]] + ([o["class"]] if o["class"] != "all" else [])
+    todo = [r[0] for r in c.execute(q, args)]
+    if o["limit"]: todo = todo[:o["limit"]]
+    if not todo: print("fetch: nothing left to download for", o["class"]); return
+    eta = len(todo) * (o["delay"] + 0.8)
+    print(f"fetch: {len(todo)} {o['class']} reports, one every ~{o['delay']:.0f}s — about {eta/60:.0f} min. Ctrl-C is safe; run again to resume.")
+    ok = bad = streak = 0
+    try:
+        for i, rid in enumerate(todo, 1):
+            num = rid.split("-", 1)[1]
+            try:
+                d = json.loads(get(f"https://hackerone.com/reports/{num}.json"))
+                body = d.get("vulnerability_information") or ""
+                sev = (d.get("severity") or {}) if isinstance(d.get("severity"), dict) else {}
+                scope = d.get("structured_scope") or {}; team = d.get("team") or {}
+                weak = (d.get("weakness") or {}).get("name") or ""
+                cls, sub = classify(weak or "", d.get("title", ""))
+                c.execute("""UPDATE reports SET title=?, weakness=COALESCE(NULLIF(?,''),weakness), class=?, subtype=?, severity=?, cvss=?,
+                             bounty=?, upvotes=?, submitted_at=?, disclosed_at=?, asset=?, asset_type=?, attachments=?, body=?,
+                             program=COALESCE(NULLIF(?,''),program), status=?, error=NULL, fetched_at=? WHERE id=?""",
+                          (d.get("title", ""), weak, cls, sub, d.get("severity_rating") or sev.get("rating") or "", sev.get("score"),
+                           float(d.get("bounty_amount") or 0), int(d.get("vote_count") or 0), d.get("submitted_at"), d.get("disclosed_at"),
+                           scope.get("asset_identifier", ""), scope.get("asset_type", ""),
+                           json.dumps([a.get("file_name") for a in d.get("attachments") or []]),
+                           body, (team.get("profile") or {}).get("name") or team.get("handle") or "",
+                           "fetched" if body.strip() else "no-text", time.time(), rid))
+                fts_sync(c, rid); c.commit(); ok += 1; streak = 0
+            except urllib.error.HTTPError as e:
+                bad += 1; streak += 1
+                c.execute("UPDATE reports SET status=?, error=? WHERE id=?", ("gone" if e.code in (403, 404) else "error", f"HTTP {e.code}", rid)); c.commit()
+                if e.code == 429:
+                    print(f"  rate limited — waiting 120 s"); time.sleep(120)
+            except Exception as e:
+                bad += 1; streak += 1
+                c.execute("UPDATE reports SET status='error', error=? WHERE id=?", (f"{type(e).__name__}: {e}"[:200], rid)); c.commit()
+            if streak >= 8: print("fetch: 8 failures in a row — stopping (network or blocked). Run again later."); break
+            if i % 25 == 0 or i == len(todo): print(f"  {i}/{len(todo)}  saved {ok}  failed {bad}")
+            time.sleep(o["delay"] + random.random() * 1.5)
+    except KeyboardInterrupt:
+        print("\nfetch: stopped — progress is saved.")
+    print(f"fetch: saved {ok}, failed {bad}. Total with full text: "
+          f"{c.execute('SELECT COUNT(*) FROM reports WHERE status=?', ('fetched',)).fetchone()[0]}")
+
+# ---------------------------------------------------------------- your own reports
+SKIP = re.compile(r"(^|[-_.])creds?([-_.]|$)|\.env$", re.I)   # never ingest credential files
+def cmd_import_own(argv):
+    roots = argv or [os.path.join(ROOT, "findings")] + sorted(glob.glob(os.path.join(ROOT, "archive", "*", "findings")))
+    c = db(); n = 0; seen = set()
+    for root in roots:
+        for kind in ("reports", "validated", "candidates"):
+            for f in sorted(glob.glob(os.path.join(root, kind, "**", "*.md"), recursive=True)):
+                if SKIP.search(os.path.basename(f)): continue
+                txt = open(f, encoding="utf-8", errors="replace").read()
+                if not txt.strip(): continue
+                base = os.path.splitext(os.path.relpath(f, os.path.join(root, kind)))[0].replace(os.sep, "-")
+                if base.endswith(".validation"): continue          # validator notes ride along with the report
+                rid = "OWN-" + re.sub(r"[^a-z0-9.-]+", "-", base.lower()).strip("-")
+                if rid in seen: continue                           # newest root wins (findings/ first)
+                seen.add(rid)
+                title = next((l.lstrip("# ").strip() for l in txt.splitlines() if l.startswith("# ")), base)
+                head = txt[:3000]
+                def field(*names):
+                    for nm in names:
+                        m = re.search(rf"(?im)^\W*{nm}\W*[:|]\s*\**\s*([^\n|*]+)", head)
+                        if m: return m.group(1).strip()
+                    return ""
+                cls, sub = classify(field("class", "type", "weakness", "vulnerability"), title + " " + head[:600])
+                status = {"reports": "reported", "validated": "validated", "candidates": "candidate"}[kind]
+                c.execute("""INSERT INTO reports(id,source,url,program,title,weakness,class,subtype,severity,body,status,fetched_at,path)
+                             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, body=excluded.body,
+                             class=excluded.class, subtype=excluded.subtype, severity=excluded.severity, status=excluded.status,
+                             program=excluded.program, path=excluded.path, fetched_at=excluded.fetched_at""",
+                          (rid, "own", "", field("program"), title, field("class", "weakness", "type"), cls, sub,
+                           field("severity").split()[0].lower() if field("severity") else "", txt, status, os.path.getmtime(f),
+                           os.path.relpath(f, ROOT)))
+                fts_sync(c, rid); n += 1
+    c.commit()
+    by = c.execute("SELECT class, COUNT(*) FROM reports WHERE source='own' GROUP BY class ORDER BY 2 DESC").fetchall()
+    print(f"import-own: {n} of your reports imported — " + ", ".join(f"{r[0]} {r[1]}" for r in by))
+
+# ---------------------------------------------------------------- read
+def fts_query(q):
+    toks = re.findall(r"[\w.<>/=-]+", q)
+    return " ".join('"%s"' % t.replace('"', "") for t in toks)
+
+def search(c, q="", cls="", sub="", src="", limit=20, off=0, sort="best"):
+    where, args = ["1=1"], []
+    if cls: where.append("r.class=?"); args.append(cls)
+    if sub: where.append("r.subtype=?"); args.append(sub)
+    if src: where.append("r.source=?"); args.append(src)
+    order = {"bounty": "r.bounty DESC", "new": "r.disclosed_at DESC", "votes": "r.upvotes DESC"}.get(sort)
+    if q.strip():
+        fq = fts_query(q)
+        if not fq: return 0, []
+        base = f"FROM reports_fts f JOIN reports r ON r.id=f.id WHERE reports_fts MATCH ? AND {' AND '.join(where)}"
+        args = [fq] + args
+        order = order or "bm25(reports_fts, 0, 8, 1, 2, 2, 1) + 0 - (r.status='fetched')*0.5"
+        snip = "snippet(reports_fts, 2, '[[', ']]', ' … ', 14)"
+    else:
+        base = f"FROM reports r WHERE {' AND '.join(where)}"
+        order = order or "(r.source='own') DESC, (r.status='fetched') DESC, r.bounty DESC, r.upvotes DESC"
+        snip = "''"
+    total = c.execute("SELECT COUNT(*) " + base, args).fetchone()[0]
+    rows = c.execute(f"""SELECT r.id,r.source,r.url,r.program,r.title,r.class,r.subtype,r.severity,r.bounty,r.upvotes,
+                         r.disclosed_at,r.asset,r.status,{snip} AS snip {base} ORDER BY {order} LIMIT ? OFFSET ?""",
+                     args + [limit, off]).fetchall()
+    return total, [dict(r) for r in rows]
+
+def cmd_search(argv):
+    o, pos = flags(argv, {"class": "", "type": "", "own": False, "limit": 20, "sort": "best"})
+    total, rows = search(db(), " ".join(pos), o["class"], o["type"], "own" if o["own"] else "", o["limit"], 0, o["sort"])
+    print(f"{total} match{'es' if total != 1 else ''}" + (f" — showing {len(rows)}" if total > len(rows) else ""))
+    for r in rows:
+        money = f"${r['bounty']:,.0f}" if r["bounty"] else ""
+        print(f"{r['id']:<14} {(r['subtype'] or r['class'] or ''):<9} {money:>8}  {r['program'][:22]:<22} {r['title'][:90]}")
+        if r["snip"]: print("               " + re.sub(r"\s+", " ", r["snip"])[:200])
+    if any(r["status"] == "indexed" for r in rows): print("(titles only for some — run: bin/reports fetch --class xss)")
+
+def cmd_show(argv):
+    if not argv: sys.exit("usage: reports show <id>")
+    r = db().execute("SELECT * FROM reports WHERE id=? OR id=?", (argv[0], "H1-" + argv[0])).fetchone()
+    if not r: sys.exit("no such report")
+    print(f"# {r['title']}\n{r['id']} · {r['program']} · {r['weakness']} · {r['severity'] or '-'} · "
+          f"{'$%s' % format(r['bounty'], ',.0f') if r['bounty'] else 'no bounty'} · {r['url'] or r['path']}\n")
+    print(r["body"] or "(no full text yet — bin/reports fetch)")
+
+def cmd_stats(argv):
+    c = db()
+    print("source     class            total  full-text")
+    for r in c.execute("""SELECT source, class, COUNT(*), SUM(status IN ('fetched','reported','validated','candidate'))
+                          FROM reports GROUP BY 1,2 ORDER BY 1, 3 DESC LIMIT 40"""):
+        print(f"{r[0]:<10} {r[1]:<15} {r[2]:>6} {r[3] or 0:>10}")
+    print("\nXSS by type: " + ", ".join(f"{r[0] or '-'} {r[1]}" for r in
+          c.execute("SELECT subtype, COUNT(*) FROM reports WHERE class='xss' GROUP BY 1 ORDER BY 2 DESC")))
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    cmds = {"index": cmd_index, "fetch": cmd_fetch, "import-own": cmd_import_own, "search": cmd_search,
+            "show": cmd_show, "stats": cmd_stats}
+    if not a or a[0] not in cmds: print(__doc__); sys.exit(0 if not a or a[0] in ("-h", "--help") else 1)
+    cmds[a[0]](a[1:])

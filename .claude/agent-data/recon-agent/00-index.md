@@ -10,10 +10,11 @@ checklist: work through it, skip only with a written reason.
 | 02 | `02-subdomains-dns.md` | enumerating names (engine phases 1–3) |
 | 03 | `03-infra-origin-ports-vhosts.md` | IPs, CDNs/WAFs, origin servers, ports, virtual hosts |
 | 04 | `04-web-fingerprinting.md` | live web services exist (engine phase 5) |
-| 05 | `05-urls-js-sourcemaps.md` | URLs and JavaScript (engine phases 6–7) |
-| 06 | `06-content-params-apis.md` | hidden paths, params, API schemas, GraphQL, well-known files |
+| 05 | `05-urls-js-sourcemaps.md` | URLs, JavaScript, recovered source maps (engine phases 6–7, 13) |
+| 06 | `06-content-params-apis.md` | hidden paths, params, API schemas, GraphQL, well-known files (engine phase 12) |
 | 07 | `07-osint-leaks-cloud-saas.md` | code leaks, Postman/Swagger, buckets, SaaS tenants, mobile apps |
 | 08 | `08-prioritization-edge.md` | ALWAYS before the hand-off — what to attack first, how to beat other hunters/bots |
+| 10 | `10-underground.md` | after every engine run (read `deep.md` first) and whenever a program feels picked clean — assets and code paths scanners never see |
 | 09 | `09-commands.md` | exact commands with proxy / header / rate flags already wired |
 
 ## Pick the playbook by target type

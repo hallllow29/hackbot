@@ -81,7 +81,7 @@ Knockout, Popper, Embedly, Wistia, i18next, Zepto, Marionette, Closure, hCaptcha
    `[whiteList][img][]=onerror` (js-xss), `[tagNameCheck]` / `[attributeNameCheck]`
    (DOMPurify 3.0.1–3.3.3 custom-element config inherits from prototype; fixed 3.4.0).
 4. **Proof:** a URL that executes `alert(document.domain)` on page load. Severity = reflected DOM XSS.
-Server-side PP (Node `merge`) is a different class — log it as a lead for injection-agent.
+Server-side PP (Node `merge`) is a different class — log it as a KB lead (`bin/kb add --class injection --status lead`) for the harness.
 
 ## C. DOM clobbering
 Injected HTML (often allowed by sanitizers: `id`, `name`, `<a href>`, `<form>`, `<img>`)

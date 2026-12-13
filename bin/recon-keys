@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# recon-keys — which recon data sources are ACTIVE (never prints a key value).
+# Keys live in env.sh (gitignored) as exports, and in ~/.config/subfinder/provider-config.yaml for subfinder.
+cd "$(dirname "$0")/.." || exit 1
+[ -f env.sh ] && source env.sh >/dev/null 2>&1
+on()  { printf '  \033[32m●\033[0m %-26s %s\n' "$1" "$2"; }
+off() { printf '  \033[31m○\033[0m %-26s %s\n' "$1" "$2"; }
+k()   { [ -n "${!1:-}" ]; }
+echo "Free (always on): Wayback CDX, crt.sh, gau (Wayback+CommonCrawl+OTX+urlscan), Shodan InternetDB, urlscan search"
+echo "Keyed sources:"
+k SHODAN_API_KEY   && on "Shodan search" "origin IPs by cert/favicon/hostname (phase 16)" || off "Shodan search" "export SHODAN_API_KEY=… in env.sh (search filters need a membership/paid key)"
+{ k CENSYS_API_TOKEN || k CENSYS_API_ID; } && { command -v uncover >/dev/null || [ -x ~/go/bin/uncover ]; } \
+  && on "Censys (uncover)" "phase 16" || off "Censys (uncover)" "export CENSYS_API_TOKEN=… (or CENSYS_API_ID/SECRET) + bin/install-recon-tools for uncover"
+k URLSCAN_API_KEY  && on "urlscan (keyed)" "3×1000 results" || off "urlscan (keyed)" "optional: export URLSCAN_API_KEY=… (free key = 10× more results)"
+k PDCP_API_KEY     && on "Chaos (ProjectDiscovery)" "phase 1" || off "Chaos (ProjectDiscovery)" "export PDCP_API_KEY=… (free at cloud.projectdiscovery.io)"
+k GITHUB_TOKEN     && on "github-subdomains" "phase 1" || off "github-subdomains" "export GITHUB_TOKEN=… (classic token, no scopes needed)"
+cfg=~/.config/subfinder/provider-config.yaml
+if [ -f "$cfg" ]; then
+  n=$(grep -cE '^[a-z0-9_]+: *\[ *[^] ]' "$cfg"); t=$(grep -cE '^[a-z0-9_]+:' "$cfg")
+  [ "$n" -gt 0 ] && on "subfinder providers" "$n of $t keyed: $(grep -E '^[a-z0-9_]+: *\[ *[^] ]' "$cfg" | cut -d: -f1 | tr '\n' ' ')" \
+                 || off "subfinder providers" "0 of $t keyed — add keys in $cfg (best free ones: chaos, github, virustotal, securitytrails, shodan, censys, fullhunt, bevigil, leakix, netlas)"
+else off "subfinder providers" "no $cfg"; fi
+echo "Tools:"; for t in subfinder gau waybackurls katana httpx dnsx gowitness uncover tlsx cdncheck asnmap csprecon; do
+  { command -v $t >/dev/null || [ -x ~/go/bin/$t ]; } && on "$t" "" || off "$t" "bin/install-recon-tools"; done

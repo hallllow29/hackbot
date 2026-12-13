@@ -1,0 +1,1168 @@
+#!/usr/bin/env python3
+"""c2 — hackbot recon command & control. Dashboard + API on 127.0.0.1:5000, split by bug bounty program.
+
+Server
+  c2 serve [--port 5000] [--open]          start the dashboard (http://127.0.0.1:5000/)
+
+What recon-agent / full-recon send (works even when the server is down: falls back to a direct DB write)
+  c2 push <apex> [--program SLUG] [--name "Program name"]
+        ingest findings/recon/<apex>/ (or legacy findings/recon/<apex>.jsonl): live + dead hosts,
+        status/title/stack/IP/CDN, ports, takeovers, nuclei, JS endpoints, param buckets, screenshots,
+        auto-priority score with reasons, NEW-since-last-push flags
+  c2 priority <host[:port]> <must-see|high|normal|low|ignore> [--reason "why"] [--class "bug class"]
+        the agent's own classification (always wins over the auto score)
+  c2 note <host[:port]> "text"            append a note to a host
+  c2 step <apex> <A..L> <done|skipped|running|blocked> [--note "why"]   methodology coverage (see STEPS)
+  c2 event <apex> "message" [--kind phase|info|warn|lead]
+  c2 shot <host[:port]> <image.png|jpg>    attach/replace a screenshot
+  c2 programs | c2 must-see [--json]      read back (for the agent)
+
+Program: --program, else $HACKBOT_PROGRAM, else the slug of `program:` in scope.yaml.
+Data lives in findings/c2/ (gitignored: it is private program data). The server binds 127.0.0.1,
+rejects non-localhost Host headers (DNS rebinding) and needs a token for every write (CSRF).
+All target-controlled strings (titles, headers) are escaped in the UI and the page runs under a CSP.
+"""
+import signal, subprocess, fnmatch, base64, hashlib, http.server, json, os, re, secrets, sqlite3, sys, time, threading
+import urllib.error, urllib.parse, urllib.request, webbrowser
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+C2 = os.path.join(HERE, "findings", "c2")
+DB = os.path.join(C2, "c2.db")
+SHOTS = os.path.join(C2, "shots")
+RECON = os.path.join(HERE, "findings", "recon")
+UI = os.path.join(HERE, "findings", "dashboard", "c2.html")
+REPORTS_DB = os.path.join(HERE, "knowledge", "reports", "reports.db")   # built by bin/reports (read-only here)
+PORT = int(os.environ.get("HACKBOT_C2_PORT", "5000"))
+TIERS = ["must-see", "high", "normal", "low", "ignore"]
+STEPS = {  # recon-agent methodology letters -> label (dashboard coverage matrix)
+    "A": "horizontal roots", "B": "passive subdomains", "C": "active DNS / brute / permutations",
+    "D": "takeovers", "E": "infra & ports", "F": "HTTP fingerprint & stack", "G": "URLs / JS / params",
+    "H": "content discovery", "I": "API surface", "J": "nuclei (safe)", "K": "screenshots & triage",
+    "L": "hand-off (priorities + KB leads)",
+}
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]{0,252}(:\d{1,5})?$")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._\-]{0,80}$")
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS programs(slug TEXT PRIMARY KEY, name TEXT, platform TEXT, policy_url TEXT,
+  scope_in TEXT, scope_out TEXT, created REAL, updated REAL);
+CREATE TABLE IF NOT EXISTS apexes(program TEXT, apex TEXT, state TEXT, phase TEXT, started TEXT, updated REAL,
+  pushes INTEGER DEFAULT 0, counts TEXT, PRIMARY KEY(program, apex));
+CREATE TABLE IF NOT EXISTS hosts(program TEXT, hkey TEXT, host TEXT, port TEXT, apex TEXT, url TEXT, status INTEGER,
+  title TEXT, tech TEXT, webserver TEXT, ip TEXT, cdn TEXT, cname TEXT, clen INTEGER, alive INTEGER,
+  first_seen REAL, last_seen REAL, is_new INTEGER DEFAULT 0, auto_score INTEGER, auto_reasons TEXT, auto_tier TEXT,
+  tier TEXT, reason TEXT, bugclass TEXT, set_by TEXT, notes TEXT, shot TEXT, cluster TEXT, cluster_size INTEGER,
+  flags TEXT, PRIMARY KEY(program, hkey));
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, program TEXT, apex TEXT, ts REAL, kind TEXT, msg TEXT);
+CREATE TABLE IF NOT EXISTS steps(program TEXT, apex TEXT, step TEXT, state TEXT, note TEXT, ts REAL,
+  PRIMARY KEY(program, apex, step));
+CREATE TABLE IF NOT EXISTS sessions(session_id TEXT PRIMARY KEY, started REAL, last REAL, status TEXT, cwd TEXT,
+  prompt TEXT, program TEXT);
+CREATE TABLE IF NOT EXISTS agents(agent_id TEXT PRIMARY KEY, session_id TEXT, agent_type TEXT, label TEXT, started REAL,
+  last REAL, ended REAL, status TEXT, tools INTEGER DEFAULT 0, errors INTEGER DEFAULT 0, current TEXT, target TEXT,
+  program TEXT, task TEXT, last_msg TEXT);
+CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, session_id TEXT, agent_id TEXT,
+  agent_type TEXT, event TEXT, tool TEXT, summary TEXT, detail TEXT, ok INTEGER, duration_ms INTEGER, target TEXT, program TEXT);
+CREATE INDEX IF NOT EXISTS act_agent ON activity(agent_id, id);
+CREATE TABLE IF NOT EXISTS hyps(id INTEGER PRIMARY KEY AUTOINCREMENT, program TEXT, host TEXT, surface TEXT, class TEXT,
+  idea TEXT, status TEXT, agent TEXT, note TEXT, finding TEXT, created REAL, updated REAL);
+CREATE INDEX IF NOT EXISTS hyps_host ON hyps(program, host, class);
+CREATE TABLE IF NOT EXISTS artifacts(program TEXT, apex TEXT, kind TEXT, data TEXT, updated REAL,
+  PRIMARY KEY(program, apex, kind));
+"""
+_lock = threading.Lock()
+
+
+def die(m): print(f"c2: {m}", file=sys.stderr); sys.exit(2)
+def slugify(s): return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")[:80] or "default"
+
+
+def conn():
+    os.makedirs(C2, mode=0o700, exist_ok=True)
+    c = sqlite3.connect(DB, timeout=15)
+    c.row_factory = sqlite3.Row
+    c.executescript(SCHEMA)
+    return c
+
+
+def token():
+    f = os.path.join(C2, "token")
+    os.makedirs(C2, mode=0o700, exist_ok=True)
+    if not os.path.exists(f):
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, secrets.token_hex(24).encode()); os.close(fd)
+    return open(f).read().strip()
+
+
+# ------------------------------------------------------------------ scope files -> programs
+def scope_meta(p=None):
+    p = p or os.path.join(HERE, "scope.yaml")
+    meta = {"name": "", "policy_url": "", "in": [], "out": []}
+    if not os.path.exists(p): return meta
+    sec = None
+    for raw in open(p):
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip(): continue
+        m = re.match(r'^(program|policy_url):\s*"?([^"]*)"?\s*$', line)
+        if m: meta["name" if m.group(1) == "program" else "policy_url"] = m.group(2).strip(); sec = None; continue
+        if re.match(r"^in_scope:", line): sec = "in"; continue
+        if re.match(r"^out_of_scope:", line): sec = "out"; continue
+        if re.match(r"^\w+:", line): sec = None; continue
+        m = re.match(r'^\s*-\s*"?([^"]+)"?\s*$', line)
+        if m and sec: meta[sec].append(m.group(1).strip())
+    return meta
+
+
+_SCOPES = {"t": 0.0, "v": []}
+
+
+def scope_programs():
+    """every program hackbot knows: scopes/<slug>.scope.yaml (slug = file name) + scope.yaml if it is none of them.
+    -> [{slug, name, policy_url, platform, in, out, active}]  (cached 10 s)"""
+    if time.time() - _SCOPES["t"] < 10: return _SCOPES["v"]
+    out, active = [], scope_meta()
+    d = os.path.join(HERE, "scopes")
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not f.endswith(".scope.yaml"): continue
+        m = scope_meta(os.path.join(d, f))
+        out.append({"slug": slugify(f[:-len(".scope.yaml")]), "name": m["name"] or f[:-11], "policy_url": m["policy_url"],
+                    "platform": platform_of(m["policy_url"]), "in": m["in"], "out": m["out"],
+                    "active": bool(active["name"]) and m["name"] == active["name"]})
+    if active["name"] and not any(x["active"] for x in out):
+        out.append({"slug": slugify(active["name"]), "name": active["name"], "policy_url": active["policy_url"],
+                    "platform": platform_of(active["policy_url"]), "in": active["in"], "out": active["out"], "active": True})
+    _SCOPES.update(t=time.time(), v=out)
+    return out
+
+
+def _pat_hit(host, pats):
+    for p in pats:
+        p = p.lower().strip()
+        if fnmatch.fnmatch(host, p) or (p.startswith("*.") and host == p[2:]): return True
+    return False
+
+
+def program_of_host(host):
+    """which program does this hostname belong to (in-scope first, then out-of-scope = still that program's)"""
+    host = (host or "").lower().strip(".")
+    if not host: return ""
+    for sc in scope_programs():
+        if _pat_hit(host, sc["in"]): return sc["slug"]
+    for sc in scope_programs():
+        if _pat_hit(host, sc["out"]): return sc["slug"]
+    return ""
+
+
+def _norm(s): return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def program_of_finding(k):
+    """KB 'program' values are free text (nasa, vrgroup, ...): match on the slug/name, else by the target host"""
+    v = _norm(k.get("program"))
+    if v:
+        for sc in scope_programs():
+            if v in (_norm(sc["slug"]), _norm(sc["name"])) or _norm(sc["name"]).startswith(v) or _norm(sc["slug"]).startswith(v):
+                return sc["slug"]
+    t = re.sub(r"^[a-z]+://", "", (k.get("target") or k.get("url") or "").lower()).split("/")[0].split(":")[0]
+    return program_of_host(t) or (slugify(k["program"]) if k.get("program") else "")
+
+
+def platform_of(url):
+    for k in ("hackerone", "bugcrowd", "intigriti", "yeswehack", "hackenproof", "synack", "immunefi"):
+        if k in (url or "").lower(): return k
+    return "self-hosted" if url else ""
+
+
+def default_program():
+    if os.environ.get("HACKBOT_PROGRAM"): return slugify(os.environ["HACKBOT_PROGRAM"])
+    act = [x for x in scope_programs() if x["active"]]
+    return act[0]["slug"] if act else slugify(scope_meta()["name"] or "default")
+
+
+# ------------------------------------------------------------------ auto-priority (the agent overrides it)
+NAME_HOT = {  # token in hostname -> (points, reason)
+    r"(^|[.-])(dev|develop|stg|stage|staging|test|testing|uat|qa|preprod|pre-prod|sandbox|demo|beta|canary|int|tmp|temp)\d*([.-]|$)": (3, "non-prod name"),
+    r"(^|[.-])(admin|administrator|internal|intranet|corp|private|backoffice|back-office|ops|manage|mgmt|console)([.-]|$)": (3, "admin/internal name"),
+    r"(^|[.-])(jenkins|ci|cd|build|gitlab|git|jira|confluence|grafana|kibana|elastic|prometheus|sonar|nexus|artifactory|argo|rancher|k8s|kube|vault|consul)([.-]|$)": (4, "devops tooling name"),
+    r"(^|[.-])(api|apis|gateway|gw|graphql|gql|rest|backend|svc|service|ws|socket)\d*([.-]|$)": (2, "API host"),
+    r"(^|[.-])(sso|auth|login|oauth|idp|id|accounts?|signin|identity|keycloak|okta|adfs)([.-]|$)": (2, "auth host"),
+    r"(^|[.-])(upload|uploads|files?|media-upload|import|export|reports?|backup|bak|old|legacy|v1|archive)([.-]|$)": (2, "upload/export/legacy name"),
+    r"(^|[.-])(vpn|remote|citrix|rdweb|owa|mail|webmail|exchange|portal)([.-]|$)": (2, "remote-access/portal name"),
+}
+TITLE_HOT = {
+    r"index of /": (5, "directory listing"), r"swagger|api docs|openapi|redoc|graphiql|graphql playground": (5, "API docs exposed"),
+    r"jenkins|grafana|kibana|phpmyadmin|adminer|rabbitmq|prometheus|sonarqube|gitlab|argo ?cd|airflow|jupyter|portainer|traefik|consul|vault": (5, "tooling UI"),
+    r"whitelabel error page|werkzeug|django|traceback|stack trace|exception|debug|laravel": (4, "debug/error page"),
+    r"admin|dashboard|control panel|backoffice|management": (3, "admin-ish title"),
+    r"log ?in|sign ?in|sso|authenticate": (2, "login page"),
+    r"welcome to nginx|apache2? .*default page|iis windows server|it works!|test page": (2, "default install page"),
+}
+TECH_HOT = {
+    r"jenkins|grafana|kibana|elasticsearch|gitlab|confluence|jira|jboss|weblogic|websphere|coldfusion|liferay|sitecore|adobe experience manager|aem": (4, "high-value product"),
+    r"spring|tomcat|struts|php|laravel|django|flask|express|next\.js|nuxt|rails|asp\.net|iis|wordpress|drupal|joomla|magento|strapi|ghost": (1, "stack with known bug classes"),
+    r"angularjs|jquery ui|jquery:1\.|jquery:2\.": (1, "old client libs"),
+}
+DULL = r"cloudflare|akamai|fastly|amazon s3|cloudfront|incapsula|squarespace|wix|hubspot|shopify|github pages|netlify"
+
+
+def score_host(h, cluster_size, has_takeover, nuclei_hits):
+    pts, why = 0, []
+    apex = h.get("apex") or ""
+    def add(p, r):
+        nonlocal pts
+        pts += p; why.append(f"{'+' if p >= 0 else ''}{p} {r}")
+    name = h["host"]
+    if apex and name.endswith("." + apex): name = name[: -len(apex) - 1]   # score the subdomain labels only
+    elif apex and name == apex: name = ""
+    for rx, (p, r) in NAME_HOT.items():
+        if re.search(rx, name, re.I): add(p, r)
+    t = (h.get("title") or "").lower()
+    for rx, (p, r) in TITLE_HOT.items():
+        if re.search(rx, t, re.I): add(p, r); break
+    techs = " ".join(h.get("tech") or []).lower()
+    seen = set()
+    for rx, (p, r) in TECH_HOT.items():
+        m = re.search(rx, techs, re.I)
+        if m and r not in seen: seen.add(r); add(p, f"{r} ({m.group(0)})")
+    st = h.get("status") or 0
+    if st in (401, 403): add(2, f"HTTP {st} (auth/ACL bypass material)")
+    elif st >= 500: add(1, f"HTTP {st}")
+    if h.get("port") and h["port"] not in ("80", "443", ""): add(3, f"non-standard port {h['port']}")
+    if has_takeover: add(8, "takeover candidate")
+    if h.get("login"): add(2, "login form (auth surface)")
+    elif (h.get("forms") or 0) >= 2: add(1, f"{h['forms']} forms")
+    if nuclei_hits: add(min(6, 2 * len(nuclei_hits)), f"{len(nuclei_hits)} nuclei hit(s)")
+    for w in sorted(h.get("wellknown") or [], key=lambda w: -(w.get("pts") or 0))[:3]:
+        add(w.get("pts") or 1, f"exposed: {w.get('check')}")
+    pr = h.get("profile") or {}
+    if pr.get("sourcemaps"): add(2, f"{pr['sourcemaps']} source map(s) recovered")
+    if pr.get("api_prefixes"): add(1, "API routes: " + ", ".join(x.split(" ")[0] for x in pr["api_prefixes"][:3]))
+    if pr.get("changed"): add(2, "fingerprint CHANGED since last run")
+    if h.get("is_new"): add(3, "NEW since last run")
+    if h.get("alive") and not h.get("cdn") and st and st < 500: add(1, "origin not behind CDN")
+    if re.search(DULL, techs + " " + (h.get("webserver") or "").lower()) and pts <= 2: add(-1, "static/CDN/SaaS")
+    if cluster_size >= 4: add(-2, f"one of {cluster_size} identical hosts (test one)")
+    if not h.get("alive"): pts = min(pts, 1 if not has_takeover else pts); why.append("not serving HTTP")
+    tier = "must-see" if pts >= 9 else "high" if pts >= 5 else "normal" if pts >= 2 else "low"
+    return pts, why, tier
+
+
+# ------------------------------------------------------------------ build an ingest payload from disk
+def jl(path, limit=200000):
+    out = []
+    try:
+        with open(path, errors="replace") as f:
+            for i, line in enumerate(f):
+                if i >= limit: break
+                try: out.append(json.loads(line))
+                except ValueError: pass
+    except OSError: pass
+    return out
+
+
+def lines(path, limit=200000):
+    try:
+        with open(path, errors="replace") as f:
+            return [l.rstrip("\n") for i, l in zip(range(limit), f) if l.strip()]
+    except OSError: return []
+
+
+def hkey_of(host, port):
+    return host if port in ("", "80", "443", None) else f"{host}:{port}"
+
+
+def _akn(data):
+    """item count of a stored artifact: list/dict length, non-empty lines of a text blob"""
+    try: v = json.loads(data)
+    except ValueError: return 0
+    if isinstance(v, dict): return sum(len(x) if isinstance(x, (list, dict)) else 1 for x in v.values())
+    if isinstance(v, list): return len(v)
+    return len([l for l in str(v or "").splitlines() if l.strip()])
+
+
+def build_payload(apex):
+    d = os.path.join(RECON, apex)
+    legacy = os.path.join(RECON, apex + ".jsonl")
+    if os.path.isdir(d) and any(os.path.exists(os.path.join(d, f)) for f in ("http.jsonl", "resolved.txt", "subs.passive.txt", "status.json")):
+        http = jl(os.path.join(d, "http.jsonl")); base = d; fmt = "full"
+    elif os.path.exists(legacy):
+        http = jl(legacy); base = None; fmt = "legacy"
+    else:
+        die(f"no recon output for {apex} (findings/recon/{apex}/ or findings/recon/{apex}.jsonl)")
+    P = (lambda n: os.path.join(base, n)) if base else (lambda n: "/nonexistent")
+    hosts = {}
+    for r in http:
+        url = r.get("url") or ""
+        u = urllib.parse.urlsplit(url)
+        host = (u.hostname or r.get("host") or r.get("input") or "").lower()
+        if not host: continue
+        port = str(u.port or r.get("port") or "")
+        if (u.scheme == "https" and port == "443") or (u.scheme == "http" and port == "80"): port = ""
+        k = hkey_of(host, port)
+        ips = r.get("a") or ([r["host_ip"]] if r.get("host_ip") else [])
+        hosts[k] = dict(hkey=k, host=host, port=port, url=url, status=r.get("status_code") or r.get("status-code") or 0,
+                        title=(r.get("title") or "")[:300], tech=r.get("tech") or [], webserver=r.get("webserver") or "",
+                        ip=",".join(ips[:4]), cdn=r.get("cdn_name") or ("cdn" if r.get("cdn") else ""),
+                        cname=",".join(r.get("cname") or []), clen=r.get("content_length") or 0, alive=1,
+                        location=r.get("location") or "", favicon=r.get("favicon") or "")
+    dns = {}
+    for r in jl(P("dns.jsonl")):
+        if r.get("host"): dns[r["host"].lower()] = r
+    live_names = {h["host"] for h in hosts.values()}
+    resolved = set(n.strip().lower() for n in lines(P("resolved.txt")))
+    for name in sorted(resolved | set(n.strip().lower() for n in lines(P("subs.passive.txt")))):
+        if not name or name in live_names or name in hosts: continue
+        r = dns.get(name, {})
+        hosts[name] = dict(hkey=name, host=name, port="", url="", status=0, title="", tech=[], webserver="",
+                           ip=",".join((r.get("a") or [])[:4]), cdn="", cname=",".join(r.get("cname") or []), clen=0,
+                           alive=0, resolves=1 if name in resolved else 0)
+    takeovers = lines(P("takeover.candidates.txt"))
+    to_hosts = {l.split()[0].lower() for l in takeovers if l.split()}
+    nuclei = jl(P("nuclei.jsonl")) or jl(os.path.join(RECON, apex + ".nuclei.jsonl"))
+    nh = {}
+    for n in nuclei:
+        h = (urllib.parse.urlsplit(n.get("matched-at") or n.get("host") or "").hostname or n.get("host") or "").lower()
+        nh.setdefault(h, []).append({"id": n.get("template-id"), "sev": (n.get("info") or {}).get("severity"),
+                                     "name": (n.get("info") or {}).get("name"), "at": n.get("matched-at")})
+    ports = {}
+    for l in lines(P("ports.txt")):
+        if ":" in l: h, p = l.rsplit(":", 1); ports.setdefault(h.lower(), []).append(p)
+    shots = {}
+    for s in jl(P("shots/index.jsonl")):
+        if s.get("shot") and s.get("url"):
+            shots[s["url"]] = s
+            if s.get("final_url"): shots.setdefault(s["final_url"], s)
+    # clusters: same app on many hosts
+    cl = {}
+    for h in hosts.values():
+        if h["alive"]:
+            h["cluster"] = hashlib.md5(f"{h['title']}|{h['status']}|{int(h['clen'] or 0)//64}".encode()).hexdigest()[:8]
+            cl[h["cluster"]] = cl.get(h["cluster"], 0) + 1
+    for h in hosts.values():
+        h["cluster_size"] = cl.get(h.get("cluster"), 1)
+        h["apex"] = apex
+        h["nuclei"] = nh.get(h["host"], [])
+        h["takeover"] = h["host"] in to_hosts
+        h["ports"] = ports.get(h["host"], [])
+        s = shots.get(h["url"]) or shots.get(h["url"].rstrip("/")) or shots.get(h["url"] + "/")
+        if s:
+            h["shot"] = f"recon/{apex}/shots/{os.path.basename(s['shot'])}"
+            if s.get("title") and not h["title"] and not s.get("redirect_blocked"): h["title"] = s["title"][:300]
+            h["login"] = bool(s.get("login")); h["forms"] = s.get("forms") or 0
+            if s.get("redirect_blocked"): h["redirect_blocked"] = s["redirect_blocked"]
+    wk = {}
+    for w in jl(P("wellknown.jsonl")):
+        wk.setdefault((w.get("host") or "").lower(), []).append({"check": w.get("check"), "url": w.get("url"), "pts": w.get("points", 0),
+                                                                "class": w.get("class"), "ev": (w.get("evidence") or "")[:300]})
+    prof = {}
+    for p_ in jl(P("profiles.jsonl")):
+        prof[(p_.get("host") or "").lower()] = {k: p_.get(k) for k in ("endpoints", "params", "api_prefixes", "buckets", "js", "sourcemaps",
+                                                                       "app_sources", "redirects_to", "changed", "status_hits")}
+    for h in hosts.values():
+        if h["alive"]:
+            h["wellknown"] = wk.get(h["host"], [])
+            if h["host"] in prof: h["profile"] = prof[h["host"]]
+    st = {}
+    try: st = json.load(open(P("status.json")))
+    except (OSError, ValueError): pass
+    counts = {k: len(lines(P(f))) for k, f in [("passive", "subs.passive.txt"), ("resolved", "resolved.txt"),
+              ("unresolved", "unresolved.txt"), ("live", "live.txt"), ("urls", "urls.txt"), ("js", "js.urls.txt"),
+              ("js_endpoints", "js.endpoints.txt"), ("params", "params.txt"), ("ports", "ports.txt")]}
+    counts.update(hosts=len(hosts), alive=sum(h["alive"] for h in hosts.values()), takeovers=len(takeovers),
+                  nuclei=len(nuclei), shots=sum(1 for h in hosts.values() if h.get("shot")))
+    if fmt == "legacy": counts.update(live=counts["alive"])
+    buckets = {}
+    if base and os.path.isdir(P("buckets")):
+        for f in sorted(os.listdir(P("buckets"))):
+            if f.endswith(".txt"): buckets[f[:-4]] = lines(P("buckets/" + f), 300)
+    arts = {"takeovers": takeovers[:500], "nuclei": nuclei[:1000] and [
+                {"host": n.get("host"), "at": n.get("matched-at"), "id": n.get("template-id"),
+                 "sev": (n.get("info") or {}).get("severity"), "name": (n.get("info") or {}).get("name")} for n in nuclei[:1000]],
+            "js_interesting": lines(P("js.endpoints.interesting.txt"), 800), "js_secrets": lines(P("js.secrets.txt"), 200),
+            "interesting_status": lines(P("interesting.status.txt"), 500), "unresolved": lines(P("unresolved.txt"), 2000),
+            "san_new": lines(P("san.new.txt"), 500), "techniques": lines(P("techniques.txt"), 300),
+            "params": lines(P("params.txt"), 300), "buckets": buckets,
+            "wellknown": jl(P("wellknown.jsonl"), 2000), "diff": "\n".join(lines(P("diff.md"), 600)),
+            "profiles": "\n".join(lines(P("profiles.md"), 1500)), "deep": "\n".join(lines(P("deep.md"), 800)), "intel": "\n".join(lines(P("intel.md"), 800)),
+            "auth": "\n".join(lines(P("auth.md"), 800)), "xss_targets": "\n".join(lines(P("xss.targets.md"), 1200)),
+            "rce_targets": "\n".join(lines(P("rce.targets.md"), 1200)),
+            "quality": _recon_quality(apex),
+            "js_src": {k: lines(P(f"js.src.{k}.txt"), 1500) for k in ("endpoints", "routes", "env", "hosts", "notes", "authz")},
+            "cloud_refs": lines(P("cloud.refs.txt"), 500), "sourcemaps": jl(P("sourcemaps.jsonl"), 500), "summary": "\n".join(lines(P("summary.md"), 400))}
+    return {"apex": apex, "format": fmt, "state": st.get("state") or "pushed", "phase": st.get("current") or "",
+            "started": st.get("started") or "", "counts": counts, "hosts": list(hosts.values()), "artifacts": arts}
+
+
+def _recon_quality(apex):
+    """bin/recon-check --json at push time (offline) -> grade + what to fix, shown on the Recon report."""
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "recon-check"), apex, "--json"],
+                           capture_output=True, text=True, timeout=90, cwd=HERE)
+        d = json.loads(r.stdout or "{}")
+        return {k: d.get(k) for k in ("grade", "blockers", "warnings", "counts", "sources", "checks")} if d else None
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ write operations (server API == local fallback)
+def ensure_program(c, slug, name=None, touch=True):
+    sc = next((x for x in scope_programs() if x["slug"] == slug), None)
+    now = time.time()
+    row = c.execute("SELECT slug FROM programs WHERE slug=?", (slug,)).fetchone()
+    if not row:
+        c.execute("INSERT INTO programs VALUES(?,?,?,?,?,?,?,?)",
+                  (slug, name or (sc["name"] if sc else slug), sc["platform"] if sc else "", sc["policy_url"] if sc else "",
+                   json.dumps(sc["in"] if sc else []), json.dumps(sc["out"] if sc else []), now, now))
+    else:
+        if name: c.execute("UPDATE programs SET name=? WHERE slug=?", (name, slug))
+        if sc:  # scope files are the source of truth
+            c.execute("UPDATE programs SET name=COALESCE(?,name), scope_in=?, scope_out=?, policy_url=?, platform=? WHERE slug=?",
+                      (name or sc["name"], json.dumps(sc["in"]), json.dumps(sc["out"]), sc["policy_url"], sc["platform"], slug))
+        if touch: c.execute("UPDATE programs SET updated=? WHERE slug=?", (now, slug))
+
+
+def sync_programs(c):
+    for sc in scope_programs(): ensure_program(c, sc["slug"], touch=False)
+
+
+def op_ingest(o):
+    prog, apex = o["program"], o["apex"]
+    now = time.time()
+    with _lock, conn() as c:
+        ensure_program(c, prog, o.get("name"))
+        prev = c.execute("SELECT pushes FROM apexes WHERE program=? AND apex=?", (prog, apex)).fetchone()
+        first = not prev or not prev["pushes"]
+        old = {r["hkey"]: r for r in c.execute("SELECT * FROM hosts WHERE program=? AND apex=?", (prog, apex))}
+        n_new = 0
+        for h in o["hosts"]:
+            o_ = old.get(h["hkey"])
+            h["is_new"] = 0 if first else (1 if not o_ else (o_["is_new"] if (now - (o_["first_seen"] or now)) < 7 * 86400 else 0))
+            if not first and not o_: n_new += 1
+            pts, why, tier = score_host(h, h.get("cluster_size", 1), h.get("takeover"), h.get("nuclei"))
+            flags = json.dumps({k: h.get(k) for k in ("takeover", "nuclei", "ports", "location", "favicon", "resolves", "login", "forms", "redirect_blocked", "wellknown", "profile") if h.get(k)})
+            keep = dict(o_) if o_ else {}
+            c.execute("""INSERT OR REPLACE INTO hosts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (prog, h["hkey"], h["host"], h.get("port", ""), apex, h.get("url", ""), h.get("status") or 0, h.get("title", ""),
+                       json.dumps(h.get("tech") or []), h.get("webserver", ""), h.get("ip", ""), h.get("cdn", ""), h.get("cname", ""),
+                       h.get("clen") or 0, h.get("alive", 0), keep.get("first_seen") or now, now, h["is_new"], pts,
+                       json.dumps(why), tier, keep.get("tier"), keep.get("reason"), keep.get("bugclass"), keep.get("set_by"),
+                       keep.get("notes"), h.get("shot") or keep.get("shot"), h.get("cluster"), h.get("cluster_size", 1), flags))
+        c.execute("INSERT OR REPLACE INTO apexes VALUES(?,?,?,?,?,?,?,?)",
+                  (prog, apex, o.get("state", "pushed"), o.get("phase", ""), o.get("started", ""), now,
+                   (prev["pushes"] if prev else 0) + 1, json.dumps(o.get("counts") or {})))
+        for k, v in (o.get("artifacts") or {}).items():
+            c.execute("INSERT OR REPLACE INTO artifacts VALUES(?,?,?,?,?)", (prog, apex, k, json.dumps(v), now))
+        auto_must = sum(1 for h in o["hosts"] if score_host(h, h.get("cluster_size", 1), h.get("takeover"), h.get("nuclei"))[2] == "must-see")
+        c.execute("INSERT INTO events(program,apex,ts,kind,msg) VALUES(?,?,?,?,?)",
+                  (prog, apex, now, "push", f"pushed {len(o['hosts'])} hosts ({sum(h.get('alive', 0) for h in o['hosts'])} live, "
+                   f"{o['counts'].get('shots', 0)} screenshots, {auto_must} auto must-see" + (f", {n_new} NEW" if n_new else "") + ")"))
+    return {"ok": True, "hosts": len(o["hosts"]), "new": n_new, "auto_must_see": auto_must}
+
+
+def find_host(c, prog, h):
+    h = h.lower().strip()
+    h = re.sub(r"^https?://", "", h).split("/")[0]
+    r = c.execute("SELECT hkey FROM hosts WHERE program=? AND hkey=?", (prog, h)).fetchone()
+    if not r and ":" in h and h.rsplit(":", 1)[1] in ("80", "443"):
+        r = c.execute("SELECT hkey FROM hosts WHERE program=? AND hkey=?", (prog, h.rsplit(":", 1)[0])).fetchone()
+    return r["hkey"] if r else None
+
+
+def op_priority(o):
+    if o["tier"] not in TIERS: return {"ok": False, "error": f"tier must be one of {TIERS}"}
+    with _lock, conn() as c:
+        ensure_program(c, o["program"])
+        k = find_host(c, o["program"], o["host"])
+        if not k:
+            k = o["host"].lower()
+            if not NAME_RE.match(k): return {"ok": False, "error": "bad host"}
+            c.execute("INSERT INTO hosts(program,hkey,host,port,apex,alive,first_seen,last_seen,auto_score,auto_tier,auto_reasons,cluster_size) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (o["program"], k, k.split(":")[0], k.split(":")[1] if ":" in k else "",
+                      o.get("apex", ""), 0, time.time(), time.time(), 0, "low", "[]", 1))
+        c.execute("UPDATE hosts SET tier=?, reason=COALESCE(?,reason), bugclass=COALESCE(?,bugclass), set_by=? WHERE program=? AND hkey=?",
+                  (o["tier"], o.get("reason"), o.get("bugclass"), o.get("by", "agent"), o["program"], k))
+        c.execute("INSERT INTO events(program,apex,ts,kind,msg) VALUES(?,?,?,?,?)",
+                  (o["program"], o.get("apex", ""), time.time(), "priority",
+                   f"{k} -> {o['tier']}" + (f" ({o['reason']})" if o.get("reason") else "") + f" [by {o.get('by', 'agent')}]"))
+    return {"ok": True, "host": k}
+
+
+def op_note(o):
+    with _lock, conn() as c:
+        k = find_host(c, o["program"], o["host"])
+        if not k: return {"ok": False, "error": "unknown host (push first)"}
+        cur = c.execute("SELECT notes FROM hosts WHERE program=? AND hkey=?", (o["program"], k)).fetchone()["notes"] or ""
+        line = time.strftime("%Y-%m-%d %H:%M ") + o["text"].strip()[:2000]
+        c.execute("UPDATE hosts SET notes=? WHERE program=? AND hkey=?", ((cur + "\n" + line).strip(), o["program"], k))
+    return {"ok": True}
+
+
+def op_event(o):
+    with _lock, conn() as c:
+        ensure_program(c, o["program"])
+        c.execute("INSERT INTO events(program,apex,ts,kind,msg) VALUES(?,?,?,?,?)",
+                  (o["program"], o.get("apex", ""), time.time(), o.get("kind", "info")[:20], o["msg"][:2000]))
+        if o.get("phase") is not None and o.get("apex"):
+            c.execute("INSERT INTO apexes(program,apex,state,phase,started,updated,pushes,counts) VALUES(?,?,?,?,?,?,0,'{}') "
+                      "ON CONFLICT(program,apex) DO UPDATE SET state=excluded.state, phase=excluded.phase, updated=excluded.updated, "
+                      "started=CASE WHEN excluded.started!='' THEN excluded.started ELSE apexes.started END",
+                      (o["program"], o["apex"], o.get("state", "running"), o["phase"], o.get("started", ""), time.time()))
+    return {"ok": True}
+
+
+def op_step(o):
+    s = o["step"].upper()
+    if s not in STEPS or o["state"] not in ("done", "skipped", "running", "blocked"):
+        return {"ok": False, "error": f"step in {list(STEPS)}; state in done|skipped|running|blocked"}
+    with _lock, conn() as c:
+        ensure_program(c, o["program"])
+        c.execute("INSERT OR REPLACE INTO steps VALUES(?,?,?,?,?,?)", (o["program"], o["apex"], s, o["state"], (o.get("note") or "")[:1000], time.time()))
+        c.execute("INSERT INTO events(program,apex,ts,kind,msg) VALUES(?,?,?,?,?)", (o["program"], o["apex"], time.time(), "step",
+                  f"{s} {STEPS[s]}: {o['state']}" + (f" — {o['note']}" if o.get("note") else "")))
+    return {"ok": True}
+
+
+def op_shot(o):
+    raw = base64.b64decode(o["b64"])
+    if raw[:8] == b"\x89PNG\r\n\x1a\n": ext = ".png"
+    elif raw[:3] == b"\xff\xd8\xff": ext = ".jpg"
+    else: return {"ok": False, "error": "png/jpg only"}
+    with _lock, conn() as c:
+        k = find_host(c, o["program"], o["host"])
+        if not k: return {"ok": False, "error": "unknown host (push first)"}
+        d = os.path.join(SHOTS, o["program"]); os.makedirs(d, exist_ok=True)
+        fn = re.sub(r"[^a-z0-9.\-]", "_", k) + ext
+        open(os.path.join(d, fn), "wb").write(raw)
+        c.execute("UPDATE hosts SET shot=? WHERE program=? AND hkey=?", (f"c2/{o['program']}/{fn}", o["program"], k))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ agent telemetry (Claude Code hooks -> bin/c2-hook)
+SECRET_RX = [
+    (re.compile(r"(?i)(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[_-]?key|apikey|secret|"
+                r"password|passwd|pwd|token|access_token|refresh_token|id_token|client_secret|session)(\"?\s*[:=]\s*\"?)"
+                r"(bearer\s+|basic\s+)?[^\s\"'&;,]{4,}"), r"\1\2\3«redacted»"),
+    (re.compile(r"\b(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,})"), "«jwt»"),
+    (re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"), "«key»"),
+    (re.compile(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1«creds»@"),
+]
+HOST_RX = re.compile(r"(?i)\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b")
+NOT_TARGET = re.compile(r"(?i)(\.(md|txt|json|jsonl|py|js|sh|yaml|yml|html|png|jpg|log|tsv|csv|cfg|conf|ini)$|^(localhost|github\.com|"
+                        r"anthropic\.com|claude\.com|googleapis\.com|npmjs\.org|pypi\.org|crt\.sh|web\.archive\.org|docs?\..*)$)")
+
+
+def redact(s, n):
+    s = s if isinstance(s, str) else json.dumps(s, ensure_ascii=False, default=str)
+    for rx, rep in SECRET_RX: s = rx.sub(rep, s)
+    return s if len(s) <= n else s[:n] + f" …[+{len(s) - n} chars]"
+
+
+def tool_summary(tool, ti):
+    ti = ti if isinstance(ti, dict) else {}
+    if tool == "Bash": return ti.get("description") and f"{ti.get('command', '')}" or ti.get("command", "")
+    if tool in ("Read", "Write", "Edit", "NotebookEdit"): return ti.get("file_path") or ti.get("notebook_path") or ""
+    if tool in ("Grep", "Glob"): return f"{ti.get('pattern', '')}  {ti.get('path', '') or ''}".strip()
+    if tool in ("WebFetch",): return ti.get("url", "")
+    if tool in ("WebSearch",): return ti.get("query", "")
+    if tool in ("Agent", "Task"): return f"spawn {ti.get('subagent_type') or 'agent'}: {ti.get('description') or ''}"
+    for k in ("command", "url", "query", "prompt", "description", "path"):
+        if ti.get(k): return str(ti[k])
+    return json.dumps(ti)[:300]
+
+
+def guess_target(c, text):
+    """first hostname in the text that belongs to a known recon'd apex -> (host, program)"""
+    apexes = getattr(guess_target, "_cache", None)
+    if not apexes or time.time() - apexes[0] > 30:
+        apexes = (time.time(), [(r["apex"], r["program"]) for r in c.execute("SELECT apex, program FROM apexes")])
+        guess_target._cache = apexes
+    first = ""
+    for m in HOST_RX.finditer(text or ""):
+        h = m.group(1).lower()
+        if NOT_TARGET.search(h): continue
+        sp = program_of_host(h)
+        if sp: return h, sp
+        for apex, prog in apexes[1]:
+            if h == apex or h.endswith("." + apex): return h, prog
+        first = first or (h if "." in h and not h.startswith(("bin.", "findings.")) else "")
+    return first, ""
+
+
+def op_hook(o):
+    ev = o.get("event") or ""
+    sid = (o.get("session_id") or "unknown")[:64]
+    aid = o.get("agent_id") or ("main:" + sid[:8])
+    # the main thread IS the harness (hackbot = claude --agent harness); label it that way everywhere
+    atype = "harness" if not o.get("agent_id") and os.path.exists(os.path.join(AGENTS_DIR, "harness.md")) else (o.get("agent_type") or "main session")
+    now = o.get("ts") or time.time()
+    tool = o.get("tool_name") or ""
+    ti = o.get("tool_input") or {}
+    summary, detail, ok, dur = "", "", None, o.get("duration_ms")
+    with _lock, conn() as c:
+        if ev == "PreToolUse":
+            summary = redact(tool_summary(tool, ti), 600); detail = redact(ti, 6000)
+        elif ev in ("PostToolUse", "PostToolUseFailure"):
+            summary = redact(tool_summary(tool, ti), 600)
+            resp = o.get("tool_response")
+            ok = 0 if ev == "PostToolUseFailure" or (isinstance(resp, str) and resp.lower().startswith("error")) else 1
+            if tool in ("Read",): resp = "(file content not stored)"
+            detail = redact(resp, 4000)
+        elif ev == "UserPromptSubmit":
+            summary = redact(o.get("prompt") or "", 600); detail = redact(o.get("prompt") or "", 6000)
+        elif ev in ("Stop", "SubagentStop"):
+            summary = redact(o.get("last_assistant_message") or "", 600); detail = redact(o.get("last_assistant_message") or "", 8000)
+        elif ev == "Notification":
+            summary = redact(o.get("message") or "", 600)
+        elif ev in ("SubagentStart", "SessionStart", "SessionEnd"):
+            summary = o.get("source") or o.get("reason") or ""
+        target, prog = guess_target(c, summary + " " + (detail if ev == "PreToolUse" else ""))
+        if not prog and o.get("program_env"): prog = slugify(o["program_env"])
+        if not prog:   # an agent keeps the program it is working on; a new subagent inherits its spawn's program
+            r = c.execute("SELECT program FROM agents WHERE agent_id=?", (aid,)).fetchone()
+            prog = (r["program"] if r else "") or ""
+            if not prog and ev == "SubagentStart":
+                r = c.execute("SELECT program FROM activity WHERE session_id=? AND event='spawn' AND tool=? ORDER BY id DESC LIMIT 1",
+                              (sid, atype)).fetchone()
+                prog = (r["program"] if r else "") or ""
+        # session
+        c.execute("INSERT INTO sessions(session_id,started,last,status,cwd) VALUES(?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET last=excluded.last",
+                  (sid, now, now, "running", (o.get("cwd") or "")[:300]))
+        if ev == "UserPromptSubmit": c.execute("UPDATE sessions SET prompt=?, status='running' WHERE session_id=?", (summary[:300], sid))
+        if ev == "SessionEnd": c.execute("UPDATE sessions SET status='ended' WHERE session_id=?", (sid,))
+        # agent row
+        label = atype
+        c.execute("INSERT INTO agents(agent_id,session_id,agent_type,label,started,last,status) VALUES(?,?,?,?,?,?,?) "
+                  "ON CONFLICT(agent_id) DO UPDATE SET last=excluded.last", (aid, sid, atype, label, now, now, "running"))
+        if ev == "PreToolUse":
+            c.execute("UPDATE agents SET current=?, status='running', ended=NULL WHERE agent_id=?", (f"{tool}: {summary}"[:400], aid))
+            if tool in ("Agent", "Task") and isinstance(ti, dict):   # remember the task text for the child card
+                c.execute("INSERT INTO activity(ts,session_id,agent_id,agent_type,event,tool,summary,detail,target,program) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                          (now, sid, aid, atype, "spawn", ti.get("subagent_type") or "agent", redact(ti.get("description") or "", 300),
+                           redact(ti.get("prompt") or "", 6000), target, prog))
+        elif ev in ("PostToolUse", "PostToolUseFailure"):
+            c.execute("UPDATE agents SET tools=tools+1, errors=errors+?, current=NULL WHERE agent_id=?", (0 if ok else 1, aid))
+            if tool in ("Agent", "Task") and isinstance(o.get("tool_response"), dict) and o["tool_response"].get("agentId"):
+                c.execute("UPDATE agents SET task=? WHERE agent_id=? AND task IS NULL",
+                          (redact((ti or {}).get("description") or "", 300), o["tool_response"]["agentId"]))
+        elif ev == "SubagentStart":
+            c.execute("UPDATE agents SET status='running', started=? WHERE agent_id=?", (now, aid))
+            t = c.execute("SELECT summary FROM activity WHERE session_id=? AND event='spawn' AND tool=? ORDER BY id DESC LIMIT 1",
+                          (sid, atype)).fetchone()
+            if t: c.execute("UPDATE agents SET task=? WHERE agent_id=?", (t["summary"], aid))
+        elif ev == "SubagentStop":
+            c.execute("UPDATE agents SET status='done', ended=?, current=NULL, last_msg=? WHERE agent_id=?", (now, summary[:600], aid))
+        elif ev == "Stop":
+            c.execute("UPDATE agents SET status='idle', current=NULL, last_msg=? WHERE agent_id=?", (summary[:600], aid))
+            c.execute("UPDATE sessions SET status='idle' WHERE session_id=?", (sid,))
+        elif ev == "UserPromptSubmit":
+            c.execute("UPDATE agents SET status='running', task=? WHERE agent_id=?", (summary[:300], aid))
+        elif ev == "SessionEnd":
+            c.execute("UPDATE agents SET status='ended', ended=?, current=NULL WHERE session_id=? AND status!='done'", (now, sid))
+        if target or prog:
+            c.execute("UPDATE agents SET target=COALESCE(?,target), program=COALESCE(?,program) WHERE agent_id=?",
+                      (target or None, prog or None, aid))
+        c.execute("INSERT INTO activity(ts,session_id,agent_id,agent_type,event,tool,summary,detail,ok,duration_ms,target,program) "
+                  "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (now, sid, aid, atype, ev, tool, summary, detail, ok, dur, target, prog))
+        c.execute("DELETE FROM activity WHERE id < (SELECT MAX(id) FROM activity) - 200000")
+    return {"ok": True}
+
+
+def ingest_spool():
+    """hook events written while the server was down"""
+    f = os.path.join(C2, "spool.jsonl")
+    if not os.path.exists(f) or not os.path.getsize(f): return 0
+    tmp = f + ".ingesting"
+    try: os.replace(f, tmp)
+    except OSError: return 0
+    n = 0
+    for line in open(tmp, errors="replace"):
+        try: op_hook(json.loads(line)); n += 1
+        except Exception: pass
+    os.remove(tmp)
+    return n
+
+
+def q_mission(since=0):
+    now = time.time()
+    with conn() as c:
+        agents = []
+        for a in c.execute("SELECT * FROM agents WHERE last > ? OR status='running' ORDER BY last DESC LIMIT 200", (now - 3 * 86400,)):
+            d = dict(a)
+            if d["status"] == "running" and now - (d["last"] or now) > 900: d["status"] = "stalled"
+            agents.append(d)
+        act = [dict(r) for r in c.execute("SELECT id,ts,session_id,agent_id,agent_type,event,tool,summary,ok,duration_ms,target,program "
+                                           "FROM activity WHERE id>? ORDER BY id DESC LIMIT 400", (since,))]
+        hour = c.execute("SELECT COUNT(*) n FROM activity WHERE ts>? AND event='PreToolUse'", (now - 3600,)).fetchone()["n"]
+        per_min = [r["n"] for r in c.execute(
+            "SELECT CAST((?-ts)/60 AS INT) m, COUNT(*) n FROM activity WHERE ts>? AND event='PreToolUse' GROUP BY m ORDER BY m DESC", (now, now - 3600))]
+        hosts = c.execute("SELECT COUNT(*) n, SUM(alive) l, SUM(COALESCE(tier,auto_tier)='must-see') m FROM hosts").fetchone()
+        sessions = [dict(s) for s in c.execute("SELECT * FROM sessions WHERE last > ? ORDER BY last DESC LIMIT 30", (now - 3 * 86400,))]
+    kb = load_kb()
+    return {"now": now, "agents": agents, "activity": act, "sessions": sessions, "tool_calls_hour": hour, "spark": per_min,
+            "hosts": hosts["n"] or 0, "live": hosts["l"] or 0, "must": hosts["m"] or 0,
+            "findings": {s: sum(1 for k in kb if (k.get("status") or "lead") == s) for s in {k.get("status") or "lead" for k in kb}},
+            "programs": len(q_programs())}
+
+
+def q_activity_detail(i):
+    with conn() as c:
+        r = c.execute("SELECT * FROM activity WHERE id=?", (i,)).fetchone()
+        return dict(r) if r else None
+
+
+# ------------------------------------------------------------------ findings (KB + files under findings/)
+FIND_DIRS = ("candidates", "validated", "reports", "evidence", "handoff")
+
+
+def load_kb():
+    out = []
+    for r in jl(os.path.join(HERE, "findings", "kb.jsonl")):
+        if isinstance(r, dict) and r.get("id"): out.append(r)
+    return out
+
+
+def q_hyps():
+    with conn() as c:
+        return {"hyps": [dict(r) for r in c.execute("SELECT * FROM hyps ORDER BY updated DESC LIMIT 3000")]}
+
+
+def _reports_db():
+    if not os.path.exists(REPORTS_DB): return None
+    c = sqlite3.connect(f"file:{REPORTS_DB}?mode=ro", uri=True, timeout=5); c.row_factory = sqlite3.Row
+    return c
+
+def q_reports(qs):
+    """Search the report library (bin/reports). Empty library -> {"total":0,"missing":true}."""
+    c = _reports_db()
+    if not c: return {"total": 0, "rows": [], "missing": True}
+    g = lambda k, d="": (qs.get(k) or [d])[0][:200]
+    try:
+        import importlib.machinery, importlib.util
+        spec = importlib.util.spec_from_loader("hb_reports", importlib.machinery.SourceFileLoader("hb_reports", os.path.join(HERE, "bin", "reports")))
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        cls, sub, src = g("class"), g("type"), g("src")
+        total, rows = mod.search(c, g("q"), cls if cls != "all" else "", sub, src if src in ("own", "hackerone") else "",
+                                 min(100, int(g("limit", "50") or 50)), max(0, int(g("off", "0") or 0)), g("sort", "best"))
+        counts = {r[0] or "": r[1] for r in c.execute("SELECT subtype, COUNT(*) FROM reports WHERE class=? GROUP BY 1", (cls or "xss",))} if cls != "all" else {}
+        full = c.execute("SELECT COUNT(*) FROM reports WHERE class=? AND status='fetched'", (cls or "xss",)).fetchone()[0] if cls != "all" else None
+        own = c.execute("SELECT COUNT(*) FROM reports WHERE source='own'").fetchone()[0]
+        return {"total": total, "rows": rows, "types": counts, "full": full, "own": own}
+    finally:
+        c.close()
+
+def q_report(rid):
+    c = _reports_db()
+    if not c: return None
+    try:
+        r = c.execute("SELECT * FROM reports WHERE id=?", (rid,)).fetchone()
+        return dict(r) if r else None
+    finally:
+        c.close()
+
+def q_findings():
+    kb = load_kb()
+    with conn() as c:
+        apexes = [(r["apex"], r["program"]) for r in c.execute("SELECT apex, program FROM apexes")]
+    for k in kb:
+        t = (k.get("target") or "").lower()
+        k["c2_program"] = program_of_finding(k) or next((p for a, p in apexes if t == a or t.endswith("." + a)), "")
+        ev = k.get("evidence") or ""
+        k["evidence_ok"] = bool(ev) and os.path.isfile(os.path.join(HERE, ev)) and ev.startswith("findings/")
+    files = []
+    for d in FIND_DIRS:
+        root = os.path.join(HERE, "findings", d)
+        for dp, _, fns in os.walk(root):
+            for fn in fns:
+                fp = os.path.join(dp, fn); rel = os.path.relpath(fp, HERE)
+                title = ""
+                if fn.endswith(".md"):
+                    try:
+                        for line in open(fp, errors="replace"):
+                            if line.startswith("#"): title = line.lstrip("# ").strip()[:200]; break
+                    except OSError: pass
+                files.append({"path": rel, "dir": d, "name": fn, "size": os.path.getsize(fp), "mtime": os.path.getmtime(fp), "title": title})
+    files.sort(key=lambda f: -f["mtime"])
+    return {"kb": kb, "files": files[:3000]}
+
+
+def read_finding_file(rel):
+    rel = rel.lstrip("/")
+    if not rel.startswith(tuple(f"findings/{d}/" for d in FIND_DIRS)): return None
+    f = os.path.realpath(os.path.join(HERE, rel))
+    if not f.startswith(os.path.realpath(os.path.join(HERE, "findings")) + os.sep) or not os.path.isfile(f): return None
+    raw = open(f, "rb").read(1_500_000)
+    if b"\x00" in raw[:4096]: return "(binary file, %d bytes — open it locally)" % os.path.getsize(f)
+    return raw.decode("utf-8", "replace")
+
+
+AGENTS_DIR = os.path.join(HERE, ".claude", "agents")
+SKILLS_DIR = os.path.join(HERE, ".claude", "skills")
+LIB_DIR = os.path.join(HERE, ".claude", "agent-data")
+
+
+def _front(path):
+    txt = open(path, errors="replace").read()
+    m = re.match(r"^---\n(.*?)\n---\n?(.*)$", txt, re.S)
+    meta, body = {}, txt
+    if m:
+        body = m.group(2)
+        for line in m.group(1).splitlines():
+            k, _, v = line.partition(":")
+            if k.strip() and _: meta[k.strip()] = v.strip().strip('"')
+    return meta, body
+
+
+def _skills():
+    out = []
+    for d in sorted(os.listdir(SKILLS_DIR)) if os.path.isdir(SKILLS_DIR) else []:
+        f = os.path.join(SKILLS_DIR, d, "SKILL.md")
+        if os.path.isfile(f):
+            m, _ = _front(f); out.append({"name": m.get("name") or d, "description": m.get("description", "")})
+    return out
+
+
+def _tools_pretty(t):
+    parts, mcp = [], set()
+    for x in [y.strip() for y in (t or "").split(",") if y.strip()]:
+        mm = re.match(r"mcp__([^_]+(?:_[^_]+)*)__", x)
+        if mm: mcp.add(mm.group(1))
+        else: parts.append(x)
+    return parts + [f"{m} (MCP)" for m in sorted(mcp)]
+
+
+def q_roster():
+    """the specialist agents defined in .claude/agents + what they are doing now + their run history"""
+    skills = _skills(); snames = {x["name"] for x in skills}
+    bins = set(os.listdir(os.path.join(HERE, "bin")))
+    now = time.time()
+    defs = []
+    for f in sorted(os.listdir(AGENTS_DIR)) if os.path.isdir(AGENTS_DIR) else []:
+        if not f.endswith(".md"): continue
+        meta, body = _front(os.path.join(AGENTS_DIR, f))
+        name = meta.get("name") or f[:-3]
+        lib = []
+        ld = os.path.join(LIB_DIR, name)
+        for lf in sorted(os.listdir(ld)) if os.path.isdir(ld) else []:
+            if lf.endswith(".md"):
+                t = ""
+                for line in open(os.path.join(ld, lf), errors="replace"):
+                    if line.startswith("#"): t = line.lstrip("# ").strip(); break
+                lib.append({"file": f".claude/agent-data/{name}/{lf}", "title": t or lf})
+        def _uses(sn):
+            e = re.escape(sn)
+            return re.search(r"`" + e + r"`|skills?[ :/`*]+" + e + r"(?![\w-])|(?<![\w/-])" + e + r"`? skill|skills/" + e + r"\b", body, re.I)
+        declared = {x.strip() for x in meta.get("skills", "").split(",") if x.strip()}
+        used_skills = sorted((declared & snames) | {sn for sn in snames if _uses(sn)})
+        used_bins = sorted({b for b in re.findall(r"\bbin/([A-Za-z0-9_.\-]+)", body) if b in bins})
+        heads = [h.strip("# ").strip() for h in re.findall(r"(?m)^#{1,2} .+$", body)][:30]
+        defs.append({"name": name, "description": meta.get("description", ""), "model": meta.get("model", "inherit"),
+                     "tools": _tools_pretty(meta.get("tools", "")), "skills": used_skills, "bin": used_bins,
+                     "library": lib, "sections": heads, "file": f".claude/agents/{f}"})
+    ORDER = ["harness", "recon-agent", "xss-agent"]
+    defs.sort(key=lambda d: (ORDER.index(d["name"]) if d["name"] in ORDER else 50, d["name"]))
+    has_harness = any(d["name"] == "harness" for d in defs)
+    main = {"name": "main session"}
+    with conn() as c:
+        for d in defs + ([] if has_harness else [main]):
+            types = ("harness", "main session") if d["name"] == "harness" else (d["name"], d["name"])
+            rows = [dict(r) for r in c.execute("SELECT * FROM agents WHERE agent_type IN (?,?) ORDER BY last DESC LIMIT 40", types)]
+            for r in rows:
+                if r["status"] == "running" and now - (r["last"] or now) > 900: r["status"] = "stalled"
+            d["instances"] = rows
+            d["runs"] = c.execute("SELECT COUNT(*) n FROM agents WHERE agent_type IN (?,?)", types).fetchone()["n"]
+            d["running"] = sum(1 for r in rows if r["status"] == "running")
+    if has_harness: return {"agents": defs, "main": None, "skills": skills}
+    main.update(description="Your Claude Code session — the orchestrator: talks to you, picks targets, spawns the specialists.",
+                model="", tools=[], skills=[x["name"] for x in skills], bin=[], library=[], sections=[], file="")
+    return {"agents": defs, "main": main, "skills": skills}
+
+
+def read_repo_doc(rel):
+    """read-only viewer for agent definitions and their knowledge libraries"""
+    rel = rel.lstrip("/")
+    if not re.fullmatch(r"\.claude/(agents/[\w.\-]+\.md|agent-data/[\w.\-]+/[\w.\-]+\.md|skills/[\w.\-]+/SKILL\.md)", rel): return None
+    f = os.path.realpath(os.path.join(HERE, rel))
+    if not f.startswith(os.path.realpath(os.path.join(HERE, ".claude")) + os.sep) or not os.path.isfile(f): return None
+    return open(f, errors="replace").read(1_500_000)
+
+
+def op_reset(o):
+    """archive the C2 database and start fresh (programs are re-created from scopes/*.scope.yaml)"""
+    if o.get("confirm") != "reset": return {"ok": False, "error": "send confirm=reset"}
+    with _lock:
+        arch = os.path.join(C2, "archive"); os.makedirs(arch, mode=0o700, exist_ok=True)
+        dst = os.path.join(arch, time.strftime("c2-%Y%m%d-%H%M%S.db"))
+        with conn() as c:
+            b = sqlite3.connect(dst); c.backup(b); b.close()
+            for t in ("programs", "apexes", "hosts", "events", "steps", "artifacts", "sessions", "agents", "activity"):
+                c.execute(f"DELETE FROM {t}")
+            sync_programs(c)
+        c2 = sqlite3.connect(DB); c2.execute("VACUUM"); c2.close()
+    return {"ok": True, "archived": os.path.relpath(dst, HERE)}
+
+
+OPS = {"reset": op_reset, "hook": op_hook, "ingest": op_ingest, "priority": op_priority, "note": op_note, "event": op_event, "step": op_step, "shot": op_shot}
+
+
+# ------------------------------------------------------------------ read API
+def q_programs():
+    kbp = {}
+    for k in load_kb():
+        pg = program_of_finding(k)
+        if pg:
+            d = kbp.setdefault(pg, {"findings": 0, "open": 0})
+            d["findings"] += 1; d["open"] += (k.get("status") or "lead") not in ("rejected", "duplicate", "invalid", "wontfix", "na", "informative", "dead")
+    now = time.time()
+    with conn() as c:
+        sync_programs(c)
+        out = []
+        for p in c.execute("SELECT * FROM programs ORDER BY updated DESC"):
+            s = p["slug"]
+            agg = c.execute("SELECT COUNT(*) n, SUM(alive) live, SUM(COALESCE(tier,auto_tier)='must-see') must, "
+                            "SUM(COALESCE(tier,auto_tier)='high') high, SUM(is_new) new, SUM(shot IS NOT NULL) shots "
+                            "FROM hosts WHERE program=?", (s,)).fetchone()
+            ap = [dict(a) for a in c.execute("SELECT apex,state,phase,updated FROM apexes WHERE program=? ORDER BY updated DESC", (s,))]
+            last = c.execute("SELECT MAX(ts) t FROM events WHERE program=?", (s,)).fetchone()["t"]
+            ag = c.execute("SELECT SUM(status='running' AND last>?) r, COUNT(*) n, MAX(last) l FROM agents WHERE program=?", (now - 900, s)).fetchone()
+            sc = next((x for x in scope_programs() if x["slug"] == s), None)
+            out.append({"slug": s, "name": p["name"], "platform": p["platform"], "hosts": agg["n"] or 0, "live": agg["live"] or 0,
+                        "agents_running": ag["r"] or 0, "agent_runs": ag["n"] or 0, "agent_last": ag["l"],
+                        "findings": kbp.get(s, {}).get("findings", 0), "findings_open": kbp.get(s, {}).get("open", 0),
+                        "active": bool(sc and sc["active"]), "has_scope": bool(sc), "scope_n": len(sc["in"]) if sc else 0,
+                        "must": agg["must"] or 0, "high": agg["high"] or 0, "new": agg["new"] or 0, "shots": agg["shots"] or 0,
+                        "apexes": ap, "running": sum(1 for a in ap if a["state"] == "running"),
+                        "last": max([x for x in (last, ag["l"]) if x] or [None])})
+        out.sort(key=lambda x: (-(x["agents_running"]), not x["active"], -(x["last"] or 0), x["name"].lower()))
+        return out
+
+
+def q_program(slug, since_event=0):
+    with conn() as c:
+        sync_programs(c)
+        p = c.execute("SELECT * FROM programs WHERE slug=?", (slug,)).fetchone()
+        if not p: return None
+        hosts = []
+        for h in c.execute("SELECT * FROM hosts WHERE program=?", (slug,)):
+            d = dict(h)
+            for k in ("tech", "auto_reasons", "flags"):
+                try: d[k] = json.loads(d[k] or ("[]" if k != "flags" else "{}"))
+                except ValueError: d[k] = [] if k != "flags" else {}
+            d["eff_tier"] = d["tier"] or d["auto_tier"] or "low"
+            hosts.append(d)
+        stack = {}
+        for h in hosts:
+            for t in h["tech"]:
+                stack[t] = stack.get(t, 0) + 1
+        apexes = []
+        for a in c.execute("SELECT * FROM apexes WHERE program=? ORDER BY apex", (slug,)):
+            d = dict(a); d["counts"] = json.loads(d["counts"] or "{}")
+            d["steps"] = {r["step"]: {"state": r["state"], "note": r["note"], "ts": r["ts"]}
+                          for r in c.execute("SELECT * FROM steps WHERE program=? AND apex=?", (slug, a["apex"]))}
+            d["artifact_kinds"] = {r["kind"]: _akn(r["data"])
+                                   for r in c.execute("SELECT kind,data FROM artifacts WHERE program=? AND apex=?", (slug, a["apex"]))}
+            apexes.append(d)
+        ev = [dict(e) for e in c.execute("SELECT * FROM events WHERE program=? AND id>? ORDER BY id DESC LIMIT 300", (slug, since_event))]
+        prog = dict(p)
+        for k in ("scope_in", "scope_out"): prog[k] = json.loads(prog[k] or "[]")
+        return {"program": prog, "apexes": apexes, "hosts": hosts, "events": ev,
+                "stack": sorted(stack.items(), key=lambda x: -x[1]), "steps": STEPS, "tiers": TIERS}
+
+
+def q_artifact(slug, apex, kind):
+    with conn() as c:
+        r = c.execute("SELECT data FROM artifacts WHERE program=? AND apex=? AND kind=?", (slug, apex, kind)).fetchone()
+        return json.loads(r["data"]) if r else None
+
+
+# ------------------------------------------------------------------ HTTP server
+class H(http.server.BaseHTTPRequestHandler):
+    server_version = "hackbot-c2"
+    def log_message(self, *a): pass
+
+    def _host_ok(self):
+        h = (self.headers.get("Host") or "").split(":")[0].lower()
+        return h in ("127.0.0.1", "localhost", "[::1]")
+
+    def send(self, code, body, ctype="application/json", extra=None):
+        b = body if isinstance(body, bytes) else (json.dumps(body) if not isinstance(body, str) else body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items(): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(b)
+
+    def do_GET(self):
+        if not self._host_ok(): return self.send(403, {"error": "bad host"})
+        u = urllib.parse.urlsplit(self.path); p = u.path; qs = urllib.parse.parse_qs(u.query)
+        if p in ("/", "/index.html"):
+            nonce = secrets.token_urlsafe(16)
+            page = open(UI, encoding="utf-8").read().replace("__NONCE__", nonce).replace("__C2_TOKEN__", TOKEN)
+            csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src 'self' data:; "
+                   "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            return self.send(200, page, "text/html; charset=utf-8", {"Content-Security-Policy": csp})
+        if p == "/api/programs": return self.send(200, q_programs())
+        if p == "/api/mission": return self.send(200, q_mission(int((qs.get("since") or ["0"])[0] or 0)))
+        m = re.fullmatch(r"/api/activity/(\d+)", p)
+        if m:
+            d = q_activity_detail(int(m.group(1))); return self.send(200, d) if d else self.send(404, {"error": "none"})
+        if p == "/api/findings": return self.send(200, q_findings())
+        if p == "/api/roster": return self.send(200, q_roster())
+        if p == "/api/doc":
+            t = read_repo_doc((qs.get("path") or [""])[0])
+            return self.send(200, {"text": t}) if t is not None else self.send(404, {"error": "not allowed"})
+        if p == "/api/file":
+            t = read_finding_file((qs.get("path") or [""])[0])
+            return self.send(200, {"text": t}) if t is not None else self.send(404, {"error": "not allowed"})
+        m = re.fullmatch(r"/api/p/([^/]+)", p)
+        if m and SLUG_RE.match(m.group(1)):
+            d = q_program(m.group(1), int((qs.get("since") or ["0"])[0] or 0))
+            return self.send(200, d) if d else self.send(404, {"error": "no such program"})
+        m = re.fullmatch(r"/api/p/([^/]+)/a/([^/]+)/([a-z_]+)", p)
+        if m and SLUG_RE.match(m.group(1)) and NAME_RE.match(m.group(2)):
+            d = q_artifact(*m.groups()); return self.send(200, d) if d is not None else self.send(404, {"error": "none"})
+        m = re.fullmatch(r"/shots/(recon|c2)/([^/]+)/(?:shots/)?([^/]+)", p)
+        if m:
+            root = RECON if m.group(1) == "recon" else SHOTS
+            f = os.path.realpath(os.path.join(root, m.group(2), "shots", m.group(3)) if m.group(1) == "recon"
+                                 else os.path.join(root, m.group(2), m.group(3)))
+            if f.startswith(os.path.realpath(root) + os.sep) and f.lower().endswith((".png", ".jpg", ".jpeg")) and os.path.isfile(f):
+                return self.send(200, open(f, "rb").read(), "image/png" if f.endswith(".png") else "image/jpeg",
+                                 {"Cache-Control": "max-age=60"})
+            return self.send(404, {"error": "no shot"})
+        if p == "/api/hyps": return self.send(200, q_hyps())
+        if p == "/api/reports": return self.send(200, q_reports(qs))
+        m = re.fullmatch(r"/api/reports/([A-Za-z0-9.-]{1,80})", p)
+        if m:
+            d = q_report(m.group(1)); return self.send(200, d) if d else self.send(404, {"error": "none"})
+        if p == "/api/health": return self.send(200, {"ok": True})
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self._host_ok(): return self.send(403, {"error": "bad host"})
+        if not secrets.compare_digest(self.headers.get("X-C2-Token", ""), TOKEN): return self.send(403, {"error": "bad token"})
+        m = re.fullmatch(r"/api/(\w+)", urllib.parse.urlsplit(self.path).path)
+        if not m or m.group(1) not in OPS: return self.send(404, {"error": "no such op"})
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 200 * 1024 * 1024: return self.send(413, {"error": "too big"})
+        try:
+            o = json.loads(self.rfile.read(n) or b"{}")
+            if m.group(1) not in ("hook", "reset") and not SLUG_RE.match(o.get("program", "")): return self.send(400, {"error": "bad program slug"})
+            return self.send(200, OPS[m.group(1)](o))
+        except Exception as e:
+            return self.send(400, {"error": f"{type(e).__name__}: {e}"})
+
+
+TOKEN = ""
+
+
+def serve(port, open_browser, bind="127.0.0.1"):
+    global TOKEN
+    TOKEN = token(); conn().close()
+    def spool_loop():
+        while True:
+            try:
+                n = ingest_spool()
+                if n: print(f"[c2] ingested {n} spooled hook events", file=sys.stderr)
+            except Exception as e: print(f"[c2] spool: {e}", file=sys.stderr)
+            time.sleep(5)
+    threading.Thread(target=spool_loop, daemon=True).start()
+    srv = http.server.ThreadingHTTPServer((bind, port), H)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"[c2] hackbot recon C2 on {url}  (localhost only; data in findings/c2/)", file=sys.stderr)
+    if open_browser: threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    # container stop/restart sends SIGTERM to PID 1: exit cleanly (SQLite WAL closed) instead of being SIGKILLed
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+    try: srv.serve_forever()
+    except KeyboardInterrupt: pass
+    finally: srv.server_close()
+
+
+# ------------------------------------------------------------------ client side
+def send_op(op, o):
+    """POST to the running C2; if it isn't running, write straight to the DB (nothing is lost)."""
+    body = json.dumps(o).encode()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/{op}", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "X-C2-Token": token()})
+        return json.loads(urllib.request.urlopen(req, timeout=30).read())
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "error": e.read().decode(errors="replace")[:300]}
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        return dict(OPS[op](o), via="db (server not running)")
+
+
+def opt(a, name, default=None, flag=False):
+    if name in a:
+        i = a.index(name)
+        if flag: a.pop(i); return True
+        if i + 1 >= len(a): die(f"{name} needs a value")
+        v = a[i + 1]; del a[i:i + 2]; return v
+    return False if flag else default
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return
+    cmd = a.pop(0)
+    if cmd == "serve":
+        return serve(int(opt(a, "--port", PORT)), opt(a, "--open", flag=True),
+                     opt(a, "--bind", os.environ.get("HACKBOT_C2_BIND", "127.0.0.1")))
+    prog = slugify(opt(a, "--program") or default_program())
+    js = opt(a, "--json", flag=True)
+    def out(r):
+        print(json.dumps(r) if js else (("ok " if r.get("ok") else "ERROR ") + ", ".join(f"{k}={v}" for k, v in r.items() if k != "ok")))
+        if not r.get("ok"): sys.exit(1)
+    if cmd == "push":
+        if not a: die("usage: c2 push <apex> [--program SLUG] [--name NAME]")
+        name = opt(a, "--name")
+        pl = build_payload(a[0].lower()); pl.update(program=prog, name=name)
+        return out(send_op("ingest", pl))
+    if cmd == "priority":
+        reason, cls = opt(a, "--reason"), opt(a, "--class")
+        if len(a) < 2: die("usage: c2 priority <host[:port]> <" + "|".join(TIERS) + "> [--reason R] [--class C]")
+        return out(send_op("priority", {"program": prog, "host": a[0], "tier": a[1], "reason": reason, "bugclass": cls,
+                                        "by": os.environ.get("HACKBOT_AGENT", "agent")}))
+    if cmd == "note":
+        if len(a) < 2: die("usage: c2 note <host> <text>")
+        return out(send_op("note", {"program": prog, "host": a[0], "text": " ".join(a[1:])}))
+    if cmd == "event":
+        kind = opt(a, "--kind", "info"); phase = opt(a, "--phase"); state = opt(a, "--state", "running"); started = opt(a, "--started", "")
+        if len(a) < 2: die("usage: c2 event <apex> <message> [--kind K] [--phase NAME --state S]")
+        o = {"program": prog, "apex": a[0].lower(), "msg": " ".join(a[1:]), "kind": kind}
+        if phase is not None: o.update(phase=phase, state=state, started=started)
+        return out(send_op("event", o))
+    if cmd == "step":
+        note = opt(a, "--note")
+        if len(a) < 3: die("usage: c2 step <apex> <" + "|".join(STEPS) + "> <done|skipped|running|blocked> [--note why]")
+        return out(send_op("step", {"program": prog, "apex": a[0].lower(), "step": a[1], "state": a[2], "note": note}))
+    if cmd == "shot":
+        if len(a) < 2: die("usage: c2 shot <host> <file>")
+        return out(send_op("shot", {"program": prog, "host": a[0], "b64": base64.b64encode(open(a[1], "rb").read()).decode()}))
+    if cmd == "reset":
+        if not opt(a, "--yes", flag=True): die("this archives findings/c2/c2.db and empties the dashboard. Re-run with --yes")
+        return out(send_op("reset", {"confirm": "reset", "program": "x"}))
+    if cmd == "programs":
+        r = q_programs()
+        if js: print(json.dumps(r)); return
+        for p in r: print(f"{p['slug']:32} {p['hosts']:6} hosts {p['live']:5} live {p['must']:4} must-see {p['high']:4} high {p['new']:4} new  {p['name']}")
+        return
+    if cmd == "must-see":
+        d = q_program(prog)
+        if not d: die(f"no program {prog}")
+        rows = sorted([h for h in d["hosts"] if h["eff_tier"] in ("must-see", "high")],
+                      key=lambda h: (h["eff_tier"] != "must-see", -(h["auto_score"] or 0)))
+        if js: print(json.dumps(rows)); return
+        for h in rows:
+            print(f"{h['eff_tier']:9} {h['auto_score'] or 0:3} {h['hkey']:45} {h['status'] or '-':>4} {(h['title'] or '')[:40]:40} "
+                  f"{'[agent] ' + h['reason'] if h['reason'] else '; '.join(h['auto_reasons'][:3])}")
+        return
+    die(f"unknown command {cmd}\n{__doc__}")
+
+
+if __name__ == "__main__":
+    main()

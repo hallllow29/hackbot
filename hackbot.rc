@@ -1,6 +1,11 @@
 # hackbot launcher — sourced from ~/.bashrc
 # Usage:
-#   hackbot            drop into a Claude session wired to the hackbot project (master/orchestrator)
+#   hackbot            start the harness agent (orchestrator) — it spawns the specialists
+#   hackbot brief [slug] situation report + next moves (what the harness reads first)
+#   hackbot program [use <slug>]  list / switch the active program
+#   hackbot review [F-id]  desk-check candidates before you reproduce them
+#   hackbot reports ...    the report library (disclosed + yours)
+#   hackbot dashboard  start the dashboard container if needed and open http://127.0.0.1:5000
 #   hackbot panes      open the tmux four-pane manual cockpit
 #   hackbot auto [t]   run the autonomous loop (optional single target)
 #   hackbot validate   validate pending candidates
@@ -15,22 +20,17 @@ hackbot() {
 
   case "$sub" in
     chat)
-      local sys="You are the MASTER orchestrator of this hackbot bug-bounty setup, operating HUMAN-IN-THE-LOOP. \
-The human is your partner and must be able to track and approve everything. \
-WORKING STYLE: before each action that sends a request to a target, state in one line WHAT you will do and WHY, then do it (tool prompts let the human approve). \
-Before anything state-changing, exploit-y, or that touches another user's data: STOP and ask for explicit approval first. \
-After each step, give a short result and the next proposed step. Think out loud; never batch a long autonomous run without checking in. \
-PERSISTENCE (see prompts/persistence.md): never end the hunt yourself or say 'that's enough for today' — only the human decides to stop. When a line goes cold, pivot to the next untried endpoint-by-bug-class cell and keep going; run dry only by expanding recon, never by quitting. Pausing is allowed ONLY to get a human decision, a credential, or a stop. \
-Rules you never break: obey scope.yaml absolutely (run bin/scope-check before touching any host; DENY means stop); \
-send all target traffic through bin/caido (never curl a target directly); honor the rate limit; \
-no DoS, no destructive writes, no account takeover against real users. \
-Delegate mechanical work to cheap workers (bin/worker cheap); keep exploitation and validation judgment for yourself. \
-RECON IS OWNED BY recon-agent: it alone holds the full reconnaissance & enumeration methodology and bin/full-recon — never do full recon yourself, spawn recon-agent per apex and work from its hand-off (findings/recon/<apex>/summary.md). SPECIALISTS: XSS work (any XSS lead, the recon xss bucket, rich-text/upload/DOM-heavy apps) goes to xss-agent — dispatch it, don't hunt XSS yourself. You have a GRAPH OF AGENTS: spawn recon-agent (per target), xss-agent (per apex or batch of XSS leads), exploit-agent (per lead), validator-agent (per candidate) in parallel; they share findings through the knowledge base (bin/kb). Propose spawning them and wait for my go-ahead before parallel runs. \
-All findings live in the knowledge base (bin/kb add/list/set) with CVSS+OWASP; only status=validated are report-worthy; never imply a report is submitted — the human submits. \
-Use the program-memory skill: READ knowledge/<program>.md at start (load stack, what works, dead ends, and the REPORTED list) and append learnings as you go; never re-chase a recorded dead end. Before proposing to report anything, DEDUP against the reported list and bin/kb list --status reported — a same-class same-endpoint bug is a duplicate, flag it, don't resubmit. Use the disclosed-learning skill: after recon fingerprints a target, run bin/library match <tech/keywords> to pull techniques from disclosed reports that fit this stack, and prioritize those proven approaches; ingest new writeups with bin/library ingest. Chase chains with the chaining skill; a chain pays more than its parts. On start: read scope.yaml and targets/predefined.txt, run bin/kb stats, tell me what's in scope, queued, and already found, propose a first step, and WAIT for my go-ahead."
-      echo "hackbot: scope = $(grep -m1 '^program:' scope.yaml | cut -d'\"' -f2 2>/dev/null)"
-      claude --append-system-prompt "$sys"
+      # the orchestrator is a real agent now: .claude/agents/harness.md (routes work to one-thing specialists)
+      echo "hackbot: harness on $(grep -m1 '^program:' scope.yaml | cut -d'"' -f2 2>/dev/null) — dashboard http://127.0.0.1:5000"
+      # the Playwright MCP browser loads .playwright-state/current.json; it must exist (empty = logged out)
+      [ -f .playwright-state/current.json ] || { mkdir -p -m 700 .playwright-state; echo '{"cookies":[],"origins":[]}' > .playwright-state/current.json; chmod 600 .playwright-state/current.json; }
+      claude --agent harness
       ;;
+    brief)    shift; "$HACKBOT_HOME/bin/brief" "$@" ;;
+    program)  shift; "$HACKBOT_HOME/bin/program" "$@" ;;
+    review)   shift; "$HACKBOT_HOME/bin/review" "${@:---all}" ;;
+    reports)  shift; "$HACKBOT_HOME/bin/reports" "$@" ;;
+    dashboard|dash) shift; "$HACKBOT_HOME/bin/mission-control" "${1:-open}" ;;
     panes)    exec "$HACKBOT_HOME/bin/hackbot-panes" ;;
     recon)    shift; "$HACKBOT_HOME/bin/recon" "${1:?usage: hackbot recon <apex>}" ;;
     fullrecon) shift; "$HACKBOT_HOME/bin/full-recon" "$@" ;;
@@ -51,9 +51,9 @@ Use the program-memory skill: READ knowledge/<program>.md at start (load stack, 
     watch)    "$HACKBOT_HOME/bin/status" watch ;;
     strix)    shift; "$HACKBOT_HOME/bin/strix-safe" "$@" ;;
     scope)    sed -n '/^program:/,/^limits:/p' scope.yaml ;;
-    *)        echo "usage: hackbot [chat|panes|recon <apex>|fullrecon <apex> [--deep --ports]|tools|osint <apex>|secrets|monitor <apex>|library <args>|hunt <target>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
+    *)        echo "usage: hackbot [chat|brief [slug]|program [use <slug>]|review [F-id]|reports <args>|dashboard [open|status|logs|restart|down]|panes|recon <apex>|fullrecon <apex> [--deep --ports]|tools|osint <apex>|secrets|monitor <apex>|library <args>|hunt <target>|auto [target]|validate|report|poc <F-ID>|kb <args>|exploit <poc>|viewer|status|watch|strix <args>|scope]" ;;
   esac
 }
 
 # bash completion for the subcommands
-complete -W "chat panes recon fullrecon tools osint secrets monitor library hunt auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true
+complete -W "chat brief program review reports dashboard panes recon fullrecon tools osint secrets monitor library hunt auto validate report poc kb exploit viewer status watch strix scope" hackbot 2>/dev/null || true

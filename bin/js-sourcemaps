@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""js-sourcemaps <apex> [--no-guess] [--max-guess 150] [--keep-vendor]
+
+Turns the JavaScript collected by full-recon (findings/recon/<apex>/js/) into ORIGINAL SOURCE:
+  1. source maps: `//# sourceMappingURL=` (inline data: or URL), else a guess `<bundle>.map` (one GET each,
+     bundles on in-scope hosts only, capped). sourcesContent is rebuilt under js/src/<host>/<original path>
+     (node_modules skipped unless --keep-vendor; paths sanitized — no traversal out of js/src/).
+  2. Next.js build manifests: /_next/static/<buildId>/_buildManifest.js lists EVERY page route, incl.
+     unlinked/admin pages.
+  3. mining (bundles + recovered source):
+       js.src.endpoints.txt  fetch/axios/http calls and "/api/..." strings
+       js.src.routes.txt     router paths (React Router, Vue, Angular, Next pages/app dirs, manifests)
+       js.src.env.txt        env var NAMES (process.env.X, import.meta.env.X, NEXT_PUBLIC_/REACT_APP_/VITE_)
+       js.src.hosts.txt      hostnames referenced (internal/staging ones flagged)
+       js.src.notes.txt      developer comments worth reading (TODO/FIXME/HACK/security/bypass/admin)
+       js.src.authz.txt      client-side authz logic (isAdmin, role ===, hasPermission, feature flags)
+       cloud.refs.txt        S3/GCS/Azure/Firebase/appspot bucket & project names
+     + sourcemaps.jsonl (one line per map). Value strings are never written for env vars.
+Network: hbnet (scope-check, Caido, $HACKBOT_BB_HEADER, <= $HACKBOT_RPS, no redirects).
+"""
+import base64, json, os, re, sys, urllib.parse
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hbnet
+
+HERE = hbnet.HERE
+BUNDLEISH = re.compile(r"(?i)(main|app|index|bundle|chunk|vendor|runtime|polyfills|pages|_app|scripts?|[0-9a-f]{8,})[^/]*\.js(\?|$)")
+
+
+def safe_path(root, host, src):
+    s = re.sub(r"^[a-z]+://+", "", src)                       # webpack://, file:// ...
+    s = s.split("?")[0].replace("\\", "/")
+    parts = [p for p in s.split("/") if p not in ("", ".", "..", "~")]
+    parts = [re.sub(r"[^A-Za-z0-9._@+\-]", "_", p)[:120] for p in parts][-12:] or ["unnamed.js"]
+    p = os.path.realpath(os.path.join(root, re.sub(r"[^a-z0-9.\-]", "_", host), *parts))
+    return p if p.startswith(os.path.realpath(root) + os.sep) else None
+
+
+RX = {
+    "endpoints": [re.compile(r"""(?:fetch|axios(?:\.(?:get|post|put|patch|delete|request))?|\$http\.(?:get|post|put|delete)|\.(?:get|post|put|patch|delete))\(\s*[`'"]([^`'"\s]{2,200})[`'"]"""),
+                  re.compile(r"""[`'"]((?:https?://[a-z0-9.\-]+)?/(?:api|rest|graphql|gql|v\d+|internal|admin|private|service|svc|backend|rpc)\b[^`'"\s]{0,180})[`'"]""", re.I),
+                  re.compile(r"""(?:url|endpoint|path|baseURL|baseUrl|apiUrl|apiBase)\s*[:=]\s*[`'"]([^`'"\s]{3,200})[`'"]""")],
+    "routes": [re.compile(r"""\bpath\s*:\s*[`'"](/?[A-Za-z0-9_\-/:.*]{1,120})[`'"]"""),
+               re.compile(r"""<Route[^>]{0,200}?\bpath\s*=\s*[{`'"]+(/[^`'"}]{0,120})"""),
+               re.compile(r"""(?:navigate|push|replace|router\.push|redirect)\(\s*[`'"](/[A-Za-z0-9_\-/:.]{1,120})[`'"]""")],
+    "env": [re.compile(r"""\b(?:process\.env|import\.meta\.env)\.([A-Z][A-Z0-9_]{2,60})"""),
+            re.compile(r"""\b((?:NEXT_PUBLIC|REACT_APP|VITE|VUE_APP|NUXT_PUBLIC|GATSBY)_[A-Z0-9_]{2,60})\b""")],
+    "hosts": [re.compile(r"""https?://([a-z0-9][a-z0-9.\-]{1,200}\.[a-z]{2,24})(?::\d+)?""", re.I)],
+    "notes": [re.compile(r"""(?:^|[\s;{}])(?://|/\*|\*)\s*((?:TODO|FIXME|HACK|XXX|SECURITY|NOTE)\b.{0,160}|[^\n]{0,60}\b(?:bypass|password|secret|internal only|do not|debug|backdoor|hardcoded|temporary)\b[^\n]{0,100})""", re.I | re.M)],
+    "authz": [re.compile(r"""(\b(?:isAdmin|isSuperuser|isStaff|isInternal|hasRole|hasPermission|canAccess|checkPermission|userRole|role\s*===?\s*[`'"][\w-]+[`'"]|permissions?\.includes\([^)]{1,60}\)|featureFlags?\.[\w]+|feature\(\s*[`'"][\w.-]+[`'"]\))[^\n]{0,80})""")],
+}
+CLOUD = [re.compile(r"([a-z0-9][a-z0-9.\-]{2,62})\.s3[.\-](?:[a-z0-9\-]+\.)?amazonaws\.com", re.I),
+         re.compile(r"s3[.\-](?:[a-z0-9\-]+\.)?amazonaws\.com/([a-z0-9][a-z0-9.\-]{2,62})", re.I),
+         re.compile(r"s3://([a-z0-9][a-z0-9.\-]{2,62})", re.I),
+         re.compile(r"storage\.(?:googleapis|cloud\.google)\.com/([a-z0-9][a-z0-9._\-]{2,62})", re.I),
+         re.compile(r"([a-z0-9][a-z0-9\-]{2,62})\.blob\.core\.windows\.net", re.I),
+         re.compile(r"([a-z0-9][a-z0-9\-]{2,62})\.firebaseio\.com", re.I),
+         re.compile(r"([a-z0-9][a-z0-9\-]{2,62})\.(?:appspot\.com|firebaseapp\.com|web\.app)", re.I),
+         re.compile(r"([a-z0-9][a-z0-9\-]{2,62})\.digitaloceanspaces\.com", re.I)]
+NOISE_HOST = re.compile(r"(?i)(w3\.org|reactjs\.org|react\.dev|github\.com|mozilla\.org|googleapis\.com/css|fonts\.|schema\.org|npmjs|jquery|cloudflare\.com|"
+                        r"example\.(com|org)|localhost|sentry\.io|google-analytics|googletagmanager|doubleclick|facebook\.(com|net)|twitter\.com|"
+                        r"stackoverflow|wikipedia|unpkg|jsdelivr|cdnjs|polyfill|apple\.com|microsoft\.com|youtube)")
+INTERNAL = re.compile(r"(?i)(\.internal|\.local|\.corp|\.lan|\.intra|intranet|dev[.\-]|stag|stg[.\-]|uat|qa[.\-]|test[.\-]|sandbox|preprod|admin)")
+
+
+def mine(text, acc, src):
+    for k, rxs in RX.items():
+        for rx in rxs:
+            for m in rx.finditer(text):
+                v = m.group(1).strip()
+                if k == "hosts" and NOISE_HOST.search(v): continue
+                if k == "endpoints" and (len(v) < 3 or re.search(r"\.(png|jpe?g|gif|svg|css|woff2?|ico|mp4)(\?|$)", v, re.I)): continue
+                if k == "notes": v = re.sub(r"\s+", " ", v)[:200]
+                acc[k].setdefault(v, src)
+    for rx in CLOUD:
+        for m in rx.finditer(text):
+            acc["cloud"].setdefault(m.group(0)[:200], src)
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    guess = "--no-guess" not in a; vendor = "--keep-vendor" in a
+    maxg = int(a[a.index("--max-guess") + 1]) if "--max-guess" in a else 150
+    apex = [x for x in a if not x.startswith("--") and not x.isdigit()][0].lower()
+    D = os.path.join(HERE, "findings", "recon", apex); J = os.path.join(D, "js"); SRC = os.path.join(J, "src")
+    idx = os.path.join(J, "index.tsv")
+    if not os.path.exists(idx): sys.exit(f"js-sourcemaps: no {os.path.relpath(idx, HERE)} — run full-recon phase 7 first")
+    files = [l.rstrip("\n").split("\t", 1) for l in open(idx) if "\t" in l]
+    hbnet.need_proxy()
+    hbnet.allowed({urllib.parse.urlsplit(u).hostname for _, u in files})
+    acc = {k: {} for k in list(RX) + ["cloud"]}
+    maps, guesses, got = [], 0, 0
+    os.makedirs(SRC, exist_ok=True)
+    mapf = open(os.path.join(D, "sourcemaps.jsonl"), "w")
+    for fn, url in files:
+        p = os.path.join(J, fn)
+        if not os.path.isfile(p): continue
+        text = open(p, errors="replace").read()
+        mine(text, acc, url)
+        m = re.search(r"[#@]\s*sourceMappingURL=([^\s'\"*]+)", text[-4000:]) or re.search(r"[#@]\s*sourceMappingURL=([^\s'\"*]+)", text)
+        mapurl, data = None, None
+        if m and m.group(1).startswith("data:"):
+            mm = re.match(r"data:application/json(?:;charset=[\w-]+)?;base64,(.+)", m.group(1))
+            if mm:
+                try: data = base64.b64decode(mm.group(1)); mapurl = "inline"
+                except Exception: data = None
+        elif m:
+            mapurl = urllib.parse.urljoin(url, m.group(1))
+        elif guess and guesses < maxg and BUNDLEISH.search(url):
+            mapurl = url.split("?")[0] + ".map"; guesses += 1
+        if mapurl and data is None and mapurl != "inline":
+            if not hbnet.host_ok(urllib.parse.urlsplit(mapurl).hostname): continue
+            r = hbnet.get(mapurl, max_bytes=40_000_000, timeout=40)
+            if not r or r[0] != 200: continue
+            data = r[2]
+        if not data: continue
+        try: sm = json.loads(data.decode("utf-8", "replace"))
+        except ValueError: continue
+        if not isinstance(sm, dict) or "sources" not in sm: continue
+        srcs, contents = sm.get("sources") or [], sm.get("sourcesContent") or []
+        host = urllib.parse.urlsplit(url).hostname or "unknown"
+        saved = app = 0
+        for i, s in enumerate(srcs):
+            if not isinstance(s, str): continue
+            is_vendor = "node_modules" in s or s.startswith(("webpack/bootstrap", "(webpack)"))
+            if not is_vendor:
+                app += 1
+                if re.search(r"/(pages|app)/.+\.(t|j)sx?$", s) and "/api/" not in s:   # Next.js file-system routes
+                    route = re.sub(r"^.*?/(pages|app)/", "/", s).rsplit(".", 1)[0]
+                    acc["routes"].setdefault(re.sub(r"/(index|page)$", "/", route), url)
+            c = contents[i] if i < len(contents) and isinstance(contents[i], str) else None
+            if c is None or (is_vendor and not vendor): continue
+            dst = safe_path(SRC, host, s)
+            if not dst: continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "w", errors="replace") as f: f.write(c)
+            saved += 1
+            if not is_vendor: mine(c, acc, s)
+        got += 1
+        rec = {"js": url, "map": mapurl, "sources": len(srcs), "app_sources": app, "saved": saved,
+               "dir": os.path.relpath(os.path.join(SRC, re.sub(r"[^a-z0-9.\-]", "_", host)), HERE)}
+        mapf.write(json.dumps(rec) + "\n"); maps.append(rec)
+        print(f"[js-sourcemaps] MAP {url} -> {app} app sources ({saved} files saved)", file=sys.stderr)
+    mapf.close()
+    # Next.js build manifests: every page route
+    bids = {}
+    for _, u in files:
+        mm = re.match(r"^(https?://[^/]+)/_next/static/([A-Za-z0-9_\-]{6,})/", u)
+        if mm and mm.group(2) not in ("chunks", "css", "media", "webpack"): bids[(mm.group(1), mm.group(2))] = 1
+    for (origin, bid) in list(bids)[:20]:
+        r = hbnet.get(f"{origin}/_next/static/{bid}/_buildManifest.js", max_bytes=3_000_000)
+        if r and r[0] == 200:
+            routes = set(re.findall(r'"(/[^"]{0,200})"\s*:', r[2].decode(errors="replace")))
+            for rt in routes: acc["routes"].setdefault(rt, f"next:{origin}")
+            print(f"[js-sourcemaps] Next.js manifest {origin} (build {bid}): {len(routes)} page routes", file=sys.stderr)
+    def dump(name, key, fmt=lambda k, v: k):
+        with open(os.path.join(D, name), "w") as f:
+            for k in sorted(acc[key]): f.write(fmt(k, acc[key][k]) + "\n")
+    dump("js.src.endpoints.txt", "endpoints"); dump("js.src.routes.txt", "routes"); dump("js.src.env.txt", "env")
+    dump("js.src.notes.txt", "notes", lambda k, v: f"{k}\t{v}"); dump("js.src.authz.txt", "authz", lambda k, v: f"{k}\t{v}")
+    dump("cloud.refs.txt", "cloud")
+    with open(os.path.join(D, "js.src.hosts.txt"), "w") as f:
+        for h in sorted(acc["hosts"]): f.write(("INTERNAL? " if INTERNAL.search(h) else "") + h + "\n")
+    print(f"[js-sourcemaps] {len(files)} JS files, {got} source maps recovered ({guesses} .map guesses); "
+          f"{len(acc['endpoints'])} endpoints, {len(acc['routes'])} routes, {len(acc['env'])} env names, "
+          f"{len(acc['hosts'])} hosts, {len(acc['cloud'])} cloud refs, {len(acc['notes'])} dev notes", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

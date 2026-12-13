@@ -6,6 +6,8 @@ context, and which special characters survive unencoded.
   xss-probe -f urls.txt                      probe a list (e.g. findings/recon/<apex>/buckets/xss.txt)
   xss-probe --guess <url>                    also try common reflected param names (q, search, redirect, ...)
   xss-probe --headers <url>                  also test reflection of Referer / User-Agent / X-Forwarded-Host
+  xss-probe --account userA <url> …          act as a test account (bin/accounts): its auth headers are sent ONLY to
+                                             hosts the account lists; values are never printed
   options: --max N (urls, default 300)  --out file.jsonl (default findings/xss/probe.jsonl)
 
 Per param, two GETs at most: a plain canary (does it reflect?), then a char probe
@@ -28,6 +30,19 @@ ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode 
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": PROXY, "https": PROXY}),
                                      urllib.request.HTTPSHandler(context=ctx))
 _last = [0.0]
+ACCOUNT = None   # set by --account: {"name", "hosts", "headers"} from accounts.json
+
+
+def _account(name):
+    import importlib.util, importlib.machinery
+    sp = importlib.util.spec_from_loader("hb_accounts", importlib.machinery.SourceFileLoader("hb_accounts", os.path.join(HERE, "bin", "accounts")))
+    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+    spc = importlib.util.spec_from_loader("hb_c2", importlib.machinery.SourceFileLoader("hb_c2", os.path.join(HERE, "bin", "c2")))
+    c2 = importlib.util.module_from_spec(spc); spc.loader.exec_module(c2)
+    a = next((x for x in m.for_program(c2.default_program()) if x["name"] == name), None)
+    if not a: sys.exit(f"xss-probe: no account '{name}' for this program (bin/accounts)")
+    a["_match"] = m.matches
+    return a
 
 
 def gate(url):
@@ -44,6 +59,8 @@ def fetch(url, extra=None):
     h = {"User-Agent": "Mozilla/5.0 hackbot-xss-probe"}
     if HDR and ":" in HDR:
         k, v = HDR.split(":", 1); h[k.strip()] = v.strip()
+    if ACCOUNT and ACCOUNT["_match"](ACCOUNT, (urllib.parse.urlsplit(url).hostname or "").lower()):
+        h.update({k: v for k, v in (ACCOUNT.get("headers") or {}).items() if v and "PASTE" not in v})
     h.update(extra or {})
     req = urllib.request.Request(url, headers=h)
     try:
@@ -216,12 +233,16 @@ def probe(url, guess=False, headers=False, out=None):
         st, h, body = fetch(with_param(url, p, c, add))
         ctype = next((v for k, v in h.items() if k.lower() == "content-type"), "")
         hdr_refl = [k for k, v in h.items() if c in v]
+        transform = ""
+        if c not in body and c.upper() in body:      # reflected, but upper-cased
+            transform = "uppercase"; body = body.replace(c.upper(), c)
         if c not in body and not hdr_refl:
             continue
         kinds = contexts(body, c)
         c2 = canary()
         probe_val = c2 + c2.join(CHARS) + c2
         st2, h2, body2 = fetch(with_param(url, p, probe_val, add))
+        if transform == "uppercase": body2 = body2.replace(c2.upper(), c2)
         sv = survives(body2, c2)
         rec = {"url": url, "param": p, "guessed": add, "status": st, "content_type": ctype,
                "contexts": kinds, "header_reflection": hdr_refl,
@@ -230,6 +251,9 @@ def probe(url, guess=False, headers=False, out=None):
                "csp": summarize_csp(h),
                "csp_raw": next((v for k, v in h.items() if k.lower() == "content-security-policy"), ""), "xfo": next((v for k, v in h.items() if k.lower() == "x-frame-options"), ""),
                "verdicts": sorted({verdict(k, sv) for k in kinds}) if kinds else ["header-only"]}
+        if transform:
+            rec["transform"] = transform
+            rec["verdicts"].append("input is UPPER-CASED: JS identifiers break -> entity-encode the handler (xss-craft does)")
         if "html" not in ctype.lower() and kinds:
             rec["verdicts"].append(f"non-HTML content-type ({ctype}) — needs sniffing/other renderer")
         print(json.dumps(rec)); out and out.write(json.dumps(rec) + "\n")
@@ -250,13 +274,15 @@ def main():
     if not a or a[0] in ("-h", "--help"):
         print(__doc__); return
     guess = "--guess" in a; headers = "--headers" in a
+    global ACCOUNT
+    if "--account" in a: ACCOUNT = _account(a[a.index("--account") + 1])
     mx = int(a[a.index("--max") + 1]) if "--max" in a else 300
     outp = a[a.index("--out") + 1] if "--out" in a else os.path.join(HERE, "findings", "xss", "probe.jsonl")
     urls = []
     if "-f" in a:
         with open(a[a.index("-f") + 1]) as f:
             urls += [l.strip() for l in f if l.strip().startswith("http")]
-    skip = {"-f", "--max", "--out"}
+    skip = {"-f", "--max", "--out", "--account"}
     i = 0
     while i < len(a):
         if a[i] in skip: i += 2; continue
