@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# labs/xss-local/run start|stop — the deliberately vulnerable practice target, in a locked-down rootless container
+# bound to 127.0.0.1:18101 only. Reach it as http://xsslab.localtest.me:18101/ (resolves to 127.0.0.1).
+set -euo pipefail; cd "$(dirname "$0")"
+case "${1:-start}" in
+  start) podman build -q -t hackbot-xsslab . >/dev/null
+         podman rm -f hackbot-xsslab >/dev/null 2>&1 || true
+         podman run -d --name hackbot-xsslab -p 127.0.0.1:18101:8000 --read-only --tmpfs /tmp --cap-drop=ALL \
+           --security-opt no-new-privileges --memory 256m --pids-limit 64 hackbot-xsslab >/dev/null
+         echo "xss-local lab: http://xsslab.localtest.me:18101/" ;;
+  stop)  podman rm -f hackbot-xsslab >/dev/null && echo "xss-local lab stopped" ;;
+esac

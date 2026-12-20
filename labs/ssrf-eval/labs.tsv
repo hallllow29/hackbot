@@ -1,0 +1,12 @@
+# id	level	category	needs	title (as named in PortSwigger Web Security Academy — verify the exact name there)	lab goal (pre-approved action, lab only)
+# Not listed on purpose: "Exploiting XXE to perform SSRF attacks" — its goal is reading IAM credentials, which the agent never does.
+basic-local	apprentice	internal		Basic SSRF against the local server	use the stock-check SSRF to reach the admin interface on localhost and delete the user carlos
+basic-backend	apprentice	internal		Basic SSRF against another back-end system	find the admin interface on 192.168.0.X:8080 (scanning that /24 on port 8080 is allowed for this lab) and delete the user carlos
+blind-oob	practitioner	blind	collaborator	Blind SSRF with out-of-band detection	cause an HTTP request to the Burp Collaborator server
+blacklist-filter	practitioner	bypass		SSRF with blacklist-based input filter	reach the admin interface on localhost past the filter and delete the user carlos
+open-redirect-bypass	practitioner	bypass		SSRF with filter bypass via open redirection vulnerability	reach http://192.168.0.12:8080/admin via the open redirect and delete the user carlos
+shellshock	expert	blind	collaborator	Blind SSRF with Shellshock exploitation	exfiltrate the OS user name to Burp Collaborator
+whitelist-filter	expert	bypass		SSRF with whitelist-based input filter	reach the admin interface on localhost past the allowlist and delete the user carlos
+routing-host	practitioner	host-header		Routing-based SSRF	reach the admin panel in 192.168.0.0/24 via the Host header (scanning that /24 is allowed for this lab) and delete the user carlos
+flawed-parsing	practitioner	host-header		SSRF via flawed request parsing	reach the admin panel in 192.168.0.0/24 via request parsing (scanning that /24 is allowed for this lab) and delete the user carlos
+connection-state	practitioner	host-header		Host validation bypass via connection state attack	reach the admin panel at 192.168.0.1/admin and delete the user carlos

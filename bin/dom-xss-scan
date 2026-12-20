@@ -23,6 +23,10 @@ RequireJS, PDF.js, GTM...), CSP header, Trusted Types — with the xss-gadgets c
 */
 const fs = require("fs"), path = require("path"), cp = require("child_process");
 const HERE = path.dirname(path.dirname(path.resolve(__filename)));
+function bbForActive() {  // the BB header belongs to one program (HACKBOT_BB_HEADER_FOR): never send it while another is active
+  const want = process.env.HACKBOT_BB_HEADER_FOR || ""; if (!want) return true;
+  try { const l = fs.readFileSync(path.join(HERE, "scope.yaml"), "utf8").split("\n").find(x => x.startsWith("program:")); return !!l && l.includes(want); } catch (e) { return false; }
+}
 
 function loadPlaywright() {
   const cands = [process.env.HACKBOT_PLAYWRIGHT].filter(Boolean);
@@ -225,7 +229,7 @@ const LIBRX = /(jquery(?:-ui|\.ui)?|angular(?:js)?|vue|bootstrap|lodash|undersco
   const proxy = "http://" + (process.env.CAIDO_PROXY || "127.0.0.1:8080");
   const browser = await chromium.launch({ channel: process.env.HACKBOT_CHROME_CHANNEL || "chrome", headless: !headful, proxy: { server: proxy } });
   const headers = {};
-  const bb = process.env.HACKBOT_BB_HEADER || "";
+  const bb = bbForActive() ? (process.env.HACKBOT_BB_HEADER || "") : "";
   if (bb.includes(":")) headers[bb.split(":")[0].trim()] = bb.split(":").slice(1).join(":").trim();
   let hits = 0;
   for (const url of urls) {

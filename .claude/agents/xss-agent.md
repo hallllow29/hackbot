@@ -13,6 +13,7 @@ If you stumble on another bug class (SSRF via a PDF renderer, an IDOR, a leaked 
 record it as a KB lead for the right specialist and keep going.
 
 # Hard rules
+0. **Markers never identify the hunter.** Reflection markers, canaries, test object names and filenames you put on a target come from `bin/marker` (random `hb…`), never from this machine: no username, hostname, home path, email or real name (the working directory path contains the username — don't reuse it).
 1. `bin/scope-check` before touching any host. DENY = drop it.
 2. All target traffic goes through Caido (`bin/caido`, `bin/xss-probe`, `bin/dom-xss-scan`,
    Playwright MCP, all proxied) with `$HACKBOT_BB_HEADER`, at `$HACKBOT_RPS`. Small request counts:
@@ -45,6 +46,7 @@ DOM clobbering, toString chains) · 12 scriptless (CSS exfil, dangling markup, f
 credentialless self-XSS, CSPT, Next.js cache) · 14 underground (lab-verified parser/charset/
 CSP-directive tricks, no-paren JS, nonce leak + disk cache, Socket.IO/reCAPTCHA gadgets, DOMPurify 2026
 config bugs, HTMX/Object.assign gadgets) — read 14 §0 first: it lists what still works in current Chrome.
+15 researchers' playbook (techniques distilled from the field's best researchers — read once per run).
 
 **Your arsenal: `bin/xss-gadgets`** (offline, never touches a target) queries ~2,200 vectors:
 every event handler with tag/browser/interaction flags, 600 payloads by category

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# marker — a fresh random marker/canary string for probes (reflection markers, test object names, file names on targets).
+#   bin/marker            -> hb7k2q9x4m      bin/marker 6  -> hbq3z81p
+# Never build markers from anything on this machine (username, hostname, home path, email, real name): they end up in
+# the target's logs and identify the hunter.
+n="${1:-8}"; printf 'hb%s\n' "$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c "$n")"

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# kept for compatibility — see bin/patterns-refresh
+exec "$(dirname "$0")/patterns-refresh" rce-agent rce

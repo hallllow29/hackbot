@@ -38,6 +38,8 @@
 #               Skips itself when the program has no accounts.
 #  after 14     bin/recon-xss-targets -> xss.targets.md (hosts ranked by XSS surface, for xss-agent);
 #               bin/recon-rce-targets -> rce.targets.md (hosts ranked by code-execution surface, for rce-agent);
+#               bin/recon-authz-targets -> authz.targets.md (hosts ranked by authorization surface, for access-control-agent);
+#               bin/recon-ssrf-targets -> ssrf.targets.md (hosts ranked by server-side-fetch surface, for ssrf-agent);
 #  at the end   bin/recon-check -> quality grade + what to fix (the agent must clear the blockers)
 # Order: 1,2,3,5,16,11,12,6,17,7,15,13,8,9,14,10
 #
@@ -76,6 +78,17 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$apex" ] && { echo "usage: full-recon <apex> [--phases 1,2] [--ports] [--no-brute] [--deep] [--force] [--program SLUG] [--no-c2]"; exit 2; }
 [ "$PORTS" = 1 ] && PHASES="$PHASES,4"
+# Program limits from scope.yaml: "no_automated_scanning: true" (e.g. programs alerted on every 500) drops the
+# template/path sweeps (3 nuclei-takeover, 9 nuclei, 12 well-known path sweep) and DNS brute force.
+# No wildcard covering the apex (exact-host programs) -> brute force/permutations can only find out-of-scope names: off.
+NOSCAN=0
+if awk '/^limits:/{l=1;next} /^[^ \t#]/{l=0} l && /no_automated_scanning:[ \t]*true/{f=1} END{exit !f}' scope.yaml 2>/dev/null; then
+  NOSCAN=1; BRUTE=0; PHASES="$(echo ",$PHASES," | sed -e 's/,9,/,/g' -e 's/,12,/,/g' -e 's/^,//' -e 's/,$//')"
+  echo "[full-recon] program limit no_automated_scanning: skipping nuclei (3/9), well-known sweep (12), DNS brute force"
+fi
+if ! awk '/^in_scope:/{s=1;next} /^[^ \t#]/{s=0} s' scope.yaml 2>/dev/null | grep -q "\"\*\.\(.*\.\)\?${apex//./\\.}\""; then
+  [ "$BRUTE" = 1 ] && echo "[full-recon] no wildcard for $apex in scope: DNS brute force/permutations off (exact-host scope)"; BRUTE=0
+fi
 
 bin/scope-check "$apex" >/dev/null 2>&1 || {
   # apex itself may be out of scope while *.apex is in — accept if any wildcard matches
@@ -90,6 +103,8 @@ OUT="findings/recon/$apex"; mkdir -p "$OUT"/{raw,js}
 LOG="$OUT/full-recon.log"
 SL=/usr/share/seclists
 RESOLVERS="${HACKBOT_RESOLVERS:-$SL/Miscellaneous/dns-resolvers.txt}"
+# DNS query cap (queries/sec). Unlimited massdns floods the home router/ISP and drops the connection.
+DNS_QPS="${HACKBOT_DNS_QPS:-100}"
 if [ "$DEEP" = 1 ]; then WL="$SL/Discovery/DNS/subdomains-top1million-110000.txt"; else WL="$SL/Discovery/DNS/subdomains-top1million-20000.txt"; fi
 WL="${HACKBOT_DNS_WORDLIST:-$WL}"
 WEBPORTS="${HACKBOT_WEBPORTS:-80,443,8000,8008,8080,8081,8443,8888,3000,5000,7001,9000,9090,9443}"
@@ -105,6 +120,8 @@ PFAIL=","
 fail() { log "phase $1: FAILED — $2"; PFAIL="${PFAIL}$1,"; }
 inscope() { bin/scope-check - 2>/dev/null | awk '/^ALLOW/{print $2}'; }   # stdin hosts/urls -> allowed
 cnt()  { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
+# the BB header belongs to one program (HACKBOT_BB_HEADER_FOR): drop it while another program is active
+if [ -n "${HACKBOT_BB_HEADER_FOR:-}" ] && ! grep -q "^program:.*${HACKBOT_BB_HEADER_FOR}" "$HERE/scope.yaml" 2>/dev/null; then HACKBOT_BB_HEADER=""; fi
 HDR=(); [ -n "${HACKBOT_BB_HEADER:-}" ] && HDR=(-H "$HACKBOT_BB_HEADER")   # array: header has spaces
 # scope-filter a URL list (keeps the full URL, checks its host)
 urlscope() {
@@ -200,19 +217,19 @@ if want 2 && fresh 2; then
   if [ "$BRUTE" = 1 ] && [ -f "$WL" ]; then
     if has puredns && has massdns; then
       log "  brute: puredns ($(cnt "$WL") words, wildcard-filtered)"
-      puredns bruteforce "$WL" "$apex" -r "$RESOLVERS" -q 2>/dev/null >> "$OUT/raw/dns.candidates"
+      puredns bruteforce "$WL" "$apex" -r "$RESOLVERS" --rate-limit "$DNS_QPS" --rate-limit-trusted 20 -q 2>/dev/null >> "$OUT/raw/dns.candidates"
     elif has dnsx; then
       log "  brute: dnsx ($(cnt "$WL") words)"
-      dnsx -silent -d "$apex" -w "$WL" -r "$RESOLVERS" -rl 300 -wd "$apex" 2>/dev/null >> "$OUT/raw/dns.candidates"
+      dnsx -silent -d "$apex" -w "$WL" -r "$RESOLVERS" -rl "$DNS_QPS" -wd "$apex" 2>/dev/null >> "$OUT/raw/dns.candidates"
     fi
   fi
   if has dnsx; then
-    sort -u "$OUT/raw/dns.candidates" | inscope | dnsx -silent -r "$RESOLVERS" -wd "$apex" -a -aaaa -cname -resp -json 2>/dev/null > "$OUT/dns.jsonl"
+    sort -u "$OUT/raw/dns.candidates" | inscope | dnsx -silent -rl "$DNS_QPS" -t 20 -r "$RESOLVERS" -wd "$apex" -a -aaaa -cname -resp -json 2>/dev/null > "$OUT/dns.jsonl"
     jq -r '.host' "$OUT/dns.jsonl" 2>/dev/null | sort -u > "$OUT/resolved.txt"
     if [ "$BRUTE" = 1 ] && has alterx && [ -s "$OUT/resolved.txt" ]; then
       log "  permutations: alterx on $(cnt "$OUT/resolved.txt") resolved names"
       alterx -silent -l "$OUT/resolved.txt" -limit $([ "$DEEP" = 1 ] && echo 400000 || echo 60000) 2>/dev/null \
-        | inscope | dnsx -silent -r "$RESOLVERS" -wd "$apex" -a -cname -resp -json 2>/dev/null >> "$OUT/dns.jsonl"
+        | inscope | dnsx -silent -rl "$DNS_QPS" -t 20 -r "$RESOLVERS" -wd "$apex" -a -cname -resp -json 2>/dev/null >> "$OUT/dns.jsonl"
     fi
     if [ "$DEEP" = 1 ] && [ "$BRUTE" = 1 ]; then
       # recursive: brute one level below interesting multi-level names (dev/stg/api/internal...)
@@ -220,7 +237,7 @@ if want 2 && fresh 2; then
       while read -r sub; do
         log "  recursive brute under $sub"
         sed "s/\$/.$sub/" "$SL/Discovery/DNS/subdomains-top1million-5000.txt" | inscope \
-          | dnsx -silent -r "$RESOLVERS" -wd "$sub" -a -cname -resp -json 2>/dev/null >> "$OUT/dns.jsonl"
+          | dnsx -silent -rl "$DNS_QPS" -t 20 -r "$RESOLVERS" -wd "$sub" -a -cname -resp -json 2>/dev/null >> "$OUT/dns.jsonl"
       done
     fi
     jq -r '.host' "$OUT/dns.jsonl" | sort -u > "$OUT/resolved.txt"
@@ -244,12 +261,12 @@ if want 3 && fresh 3 && [ -s "$OUT/cnames.txt" ]; then
     "$OUT/cnames.txt" > "$OUT/takeover.candidates.txt" || true
   # CNAMEs whose target does not resolve (NXDOMAIN) are the strongest signal
   if has dnsx; then
-    awk '{print $2}' "$OUT/cnames.txt" | tr ',' '\n' | sort -u | dnsx -silent -r "$RESOLVERS" -rcode nxdomain 2>/dev/null \
+    awk '{print $2}' "$OUT/cnames.txt" | tr ',' '\n' | sort -u | dnsx -silent -rl "$DNS_QPS" -t 20 -r "$RESOLVERS" -rcode nxdomain 2>/dev/null \
       | awk '{print $1}' > "$OUT/raw/cname.nx" || true
     grep -Ff "$OUT/raw/cname.nx" "$OUT/cnames.txt" 2>/dev/null | sed 's/$/  [CNAME TARGET NXDOMAIN]/' >> "$OUT/takeover.candidates.txt"
   fi
   sort -u -o "$OUT/takeover.candidates.txt" "$OUT/takeover.candidates.txt"
-  if has nuclei && [ -s "$OUT/takeover.candidates.txt" ]; then
+  if [ "$NOSCAN" = 0 ] && has nuclei && [ -s "$OUT/takeover.candidates.txt" ]; then
     awk '{print $1}' "$OUT/takeover.candidates.txt" | sort -u > "$OUT/raw/to.hosts"
     nuclei -l "$OUT/raw/to.hosts" -tags takeover -silent -rl "$RPS" -proxy "$PROXY" "${HDR[@]}" \
       -jsonl -o "$OUT/takeover.nuclei.jsonl" 2>/dev/null || true
@@ -282,7 +299,7 @@ if want 5 && fresh 5; then
   status 5 http running
   { cat "$OUT/resolved.txt"; [ -s "$OUT/ports.txt" ] && cat "$OUT/ports.txt"; } | sort -u > "$OUT/raw/probe.in"
   if [ -x "$HTTPX" ]; then
-    "$HTTPX" -l "$OUT/raw/probe.in" -ports "$WEBPORTS" -silent -rl "$RPS" -http-proxy "$PROXY" "${HDR[@]}" \
+    "$HTTPX" -l "$OUT/raw/probe.in" -ports "$WEBPORTS" -silent -rl "$RPS" -t "${HACKBOT_THREADS:-2}" -http-proxy "$PROXY" "${HDR[@]}" \
       -status-code -title -tech-detect -web-server -cdn -favicon -tls-grab -ip -cname -content-length \
       -location -hash md5 -follow-host-redirects -json 2>/dev/null > "$OUT/http.jsonl"
   fi
@@ -330,14 +347,15 @@ fi
 # ---------------------------------------------------------------- 6 urls
 # GET-crawling can trigger state-changing links; never follow these
 DANGER='(logout|log-out|signout|sign-out|delete|remove|destroy|unsubscribe|deactivate|disable|revoke|cancel|purge|reset|terminate|shutdown|restart|wipe|drop)'
+OOSP="$(bin/scope-check --path-regex 2>/dev/null)"; [ -n "$OOSP" ] && DANGER="${DANGER}|${OOSP}"   # out-of-scope paths: never crawl
 if want 6 && fresh 6; then
   log "phase 6: URL collection (live crawl + historical + robots/sitemap)"
   status 6 urls running
   : > "$OUT/raw/urls.crawl"; : > "$OUT/raw/urls.hist"
   if has katana && [ -s "$OUT/live.txt" ]; then
     # -duf: keep endpoints that return identical bodies (SPA routes); -cos: skip state-changing links
-    katana -list "$OUT/live.txt" -d $([ "$DEEP" = 1 ] && echo 5 || echo 3) -jc -duf -fs fqdn -silent \
-      -rl "$RPS" -proxy "$PROXY" "${HDR[@]}" -cos "$DANGER" \
+    katana -list "$OUT/live.txt" -d $([ "$DEEP" = 1 ] && echo 5 || echo 3) -jc -duf -fs fqdn -silent -c "${HACKBOT_THREADS:-2}" -p "${HACKBOT_THREADS:-2}" \
+      -rl "$RPS" -proxy "$PROXY" "${HDR[@]}" -cos "$DANGER" ${HACKBOT_CRAWL_SECS:+-ct "${HACKBOT_CRAWL_SECS}s"} \
       -ef png,jpg,jpeg,gif,svg,woff,woff2,ttf,ico,css,mp4,mp3 2>/dev/null >> "$OUT/raw/urls.crawl"
   fi
   # robots.txt / sitemap.xml ourselves (katana's known-files fetch drops custom headers)
@@ -478,7 +496,7 @@ fi
 if want 9 && fresh 9 && has nuclei && [ -s "$OUT/live.txt" ]; then
   log "phase 9: nuclei safe pass ($([ "$DEEP" = 1 ] && echo "full template set — slow" || echo "tech-aware + exposure/misconfig/takeover"))"
   status 9 nuclei running
-  NSAFE=(-silent -rl "$RPS" -proxy "$PROXY" "${HDR[@]}" -exclude-tags dos,fuzz,intrusive,bruteforce -timeout 8 -mhe 15)
+  NSAFE=(-silent -rl "$RPS" -c "${HACKBOT_THREADS:-2}" -bs "${HACKBOT_THREADS:-2}" -proxy "$PROXY" "${HDR[@]}" -exclude-tags dos,fuzz,intrusive,bruteforce -timeout 8 -mhe 15)
   if [ "$DEEP" = 1 ]; then
     # full template set (slow: hours at low RPS)
     nuclei -l "$OUT/live.txt" "${NSAFE[@]}" -severity low,medium,high,critical -jsonl -o "$OUT/nuclei.jsonl" 2>/dev/null || true
@@ -503,6 +521,8 @@ if want 14; then
   python3 bin/recon-profile "$apex" 2>&1 | tee -a "$LOG" >&2 || fail 14 "recon-profile exited non-zero"
   python3 bin/recon-xss-targets "$apex" 2>&1 | tee -a "$LOG" >&2 || fail 14 "recon-xss-targets exited non-zero"
   python3 bin/recon-rce-targets "$apex" 2>&1 | tee -a "$LOG" >&2 || fail 14 "recon-rce-targets exited non-zero"
+  python3 bin/recon-authz-targets "$apex" 2>&1 | tee -a "$LOG" >&2 || fail 14 "recon-authz-targets exited non-zero"
+  python3 bin/recon-ssrf-targets "$apex" 2>&1 | tee -a "$LOG" >&2 || fail 14 "recon-ssrf-targets exited non-zero"
   # KB leads for high-value validated exposures (the agent still verifies impact before any report)
   [ -s "$OUT/wellknown.jsonl" ] && jq -c 'select(.points >= 5)' "$OUT/wellknown.jsonl" 2>/dev/null | while read -r j; do
     u=$(jq -r .url <<<"$j"); h=$(jq -r .host <<<"$j")

@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""
+authz-replay — the access-control agent's core tool: replay ONE request as every identity (each test account from
+bin/accounts + anonymous) and compare against the owner's response. Through Caido, scope-checked, BB header, paced.
+
+  authz-replay --url 'https://h/api/invoices/1001' --owner alice [--as bob,anon] [--marker 'INV-1001']
+  authz-replay --raw req.txt [--scheme https] --owner alice        (raw HTTP request, e.g. saved from Caido)
+  options:
+    --method M --data 'body' --header 'K: V' (repeatable)  build the request
+    --swap OLD=NEW (repeatable)   rewrite IDs in path/query/body before replaying (e.g. alice's id → bob's id)
+    --variants                    for identities that are DENIED, also try authz-bypass variants (path normalisation,
+                                  method override, rewrite headers, API version swap) — read-only requests only
+    --allow-write                 needed for POST/PUT/PATCH/DELETE: ONLY on objects that belong to your own test accounts
+    --out file                    default findings/authz/replay.jsonl
+    --save DIR                    write request-<who>.txt / response-<who>.txt per identity (evidence for findings/authz/<F-id>/);
+                                  account auth header VALUES are replaced by <alice's session> — never written to disk
+Auth headers in a raw request (Cookie, Authorization, X-CSRF-Token, X-Api-Key …) are stripped; each identity's own
+headers from accounts.json are added (values never printed). Accounts may carry "markers": strings that only appear in
+THAT account's data (its email, user id, org name) — a marker of the owner in another identity's response = proof.
+
+Verdicts per identity:  OWNER (baseline) · LEAK (owner marker present → IDOR/BOLA) · SAME (≈ owner response, no marker
+configured — inspect) · DIFFERENT (2xx but different — inspect) · DENIED (401/403/404/login redirect) · ERROR
+"""
+import os, sys, re, json, difflib, importlib.util, importlib.machinery, urllib.parse
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hbnet
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+AUTHH = {"cookie", "authorization", "x-csrf-token", "x-xsrf-token", "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-session-token"}
+SKIPH = {"host", "content-length", "connection", "accept-encoding", "proxy-connection"}
+SAFE = {"GET", "HEAD", "OPTIONS"}
+
+def load(name):
+    sp = importlib.util.spec_from_loader("hb_" + name, importlib.machinery.SourceFileLoader("hb_" + name, os.path.join(ROOT, "bin", name)))
+    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
+
+def parse_raw(path, scheme):
+    t = open(path, encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    head, _, body = t.partition("\n\n")
+    lines = head.split("\n"); m, target, *_ = lines[0].split(" ")
+    hd = {}
+    for l in lines[1:]:
+        if ":" in l: k, v = l.split(":", 1); hd[k.strip()] = v.strip()
+    host = next((v for k, v in hd.items() if k.lower() == "host"), "")
+    url = target if target.startswith("http") else f"{scheme}://{host}{target}"
+    return m.upper(), url, hd, body
+
+def variants(method, url):
+    """read-only authz-bypass variants: (label, method, url, extra headers)"""
+    s = urllib.parse.urlsplit(url); p = s.path or "/"
+    u = lambda path, q=s.query: urllib.parse.urlunsplit((s.scheme, s.netloc, path, q, ""))
+    out = [("trailing-slash", method, u(p.rstrip("/") + "/"), {}), ("dot-segment", method, u(p + "/."), {}),
+           ("double-slash", method, u("/" + p), {}), ("case", method, u(p[:1] + p[1:].upper() if len(p) > 1 else p), {}),
+           ("semicolon", method, u(p + ";"), {}), ("dotdot-semicolon", method, u("/..;" + p), {}),
+           ("encoded-slash", method, u(p.replace("/", "%2f", 2)[3:] if p.count("/") > 1 else p), {}),
+           ("json-suffix", method, u(p + ".json"), {}), ("query-junk", method, u(p, (s.query + "&" if s.query else "") + "hbx=1"), {}),
+           ("x-original-url", method, u("/"), {"X-Original-URL": p}), ("x-rewrite-url", method, u("/"), {"X-Rewrite-URL": p}),
+           ("x-forwarded-for-local", method, url, {"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1"}),
+           ("method-HEAD", "HEAD", url, {}), ("override-GET", "POST", url, {"X-HTTP-Method-Override": "GET"})]
+    m = re.search(r"/v(\d+)/", p)
+    if m:
+        n = int(m.group(1))
+        for v in {max(1, n - 1), n + 1} - {n}: out.append((f"api-v{v}", method, u(p.replace(f"/v{n}/", f"/v{v}/", 1)), {}))
+    return out
+
+def text(r): return r[2].decode("utf-8", "replace") if r and r[2] else ""
+
+def verdict(r, base, markers):
+    if r is None: return "OUT-OF-SCOPE", 0.0
+    st = r[0]
+    if st == 0: return "ERROR", 0.0
+    loc = r[1].get("location", "")
+    if st in (401, 403, 404) or (st in (301, 302, 303, 307) and re.search(r"log.?in|sign.?in|auth", loc, re.I)): return "DENIED", 0.0
+    t, bt = text(r), text(base)
+    sim = difflib.SequenceMatcher(None, t[:20000], bt[:20000]).ratio() if bt else 0.0
+    if 200 <= st < 300:
+        if markers and any(mk in t for mk in markers): return "LEAK", sim
+        if sim >= 0.9: return "SAME", sim
+        return "DIFFERENT", sim
+    return f"HTTP-{st}", sim
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    hbnet.need_proxy()
+    opt = lambda k, d=None: a[a.index(k) + 1] if k in a else d
+    multi = lambda k: [a[i + 1] for i, x in enumerate(a) if x == k and i + 1 < len(a)]
+    if opt("--raw"): method, url, hd, body = parse_raw(opt("--raw"), opt("--scheme", "https"))
+    else:
+        url = opt("--url") or sys.exit("authz-replay: --url or --raw required")
+        method, body, hd = (opt("--method", "GET")).upper(), opt("--data", ""), {}
+    for h in multi("--header"):
+        k, _, v = h.partition(":"); hd[k.strip()] = v.strip()
+    for sw in multi("--swap"):
+        o, _, n = sw.partition("=")
+        url, body = url.replace(o, n), (body or "").replace(o, n)
+    if method not in SAFE and "--allow-write" not in a:
+        sys.exit(f"authz-replay: {method} changes state — add --allow-write, and only on objects owned by your own test accounts")
+    base_h = {k: v for k, v in hd.items() if k.lower() not in AUTHH | SKIPH}
+    acc, c2 = load("accounts"), load("c2")
+    accounts = {x["name"]: x for x in acc.for_program(c2.default_program())}
+    owner = opt("--owner")
+    if owner and owner not in accounts: sys.exit(f"authz-replay: no account '{owner}' (bin/accounts list)")
+    who = (opt("--as") or ",".join([n for n in accounts if n != owner] + ["anon"])).split(",")
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if not hbnet.host_ok(host): sys.exit(f"authz-replay: {host} is out of scope")
+    def headers_for(name):
+        h = dict(base_h)
+        if name != "anon":
+            x = accounts.get(name) or sys.exit(f"authz-replay: no account '{name}'")
+            if acc.matches(x, host): h.update({k: v for k, v in (x.get("headers") or {}).items() if v and "PASTE" not in v})
+            else: print(f"  ! account {name} has no hosts matching {host} — sent without its auth")
+        return h
+    save = opt("--save")
+    def dump(tag, name, m, u, h, r):
+        if not save or r is None: return
+        os.makedirs(save, exist_ok=True)
+        auth = set((accounts.get(name) or {}).get("headers", {}) or {}) if name != "anon" else set()
+        pu = urllib.parse.urlsplit(u)
+        req = [f"{m} {pu.path or '/'}{'?' + pu.query if pu.query else ''} HTTP/1.1", f"Host: {pu.netloc}"]
+        req += [f"{k}: <{name}'s {k.lower()}>" if k in auth else f"{k}: {v}" for k, v in h.items()]
+        open(os.path.join(save, f"request-{tag}.txt"), "w").write("\n".join(req) + "\n\n" + (body if body and m not in ("GET", "HEAD") else ""))
+        open(os.path.join(save, f"response-{tag}.txt"), "wb").write(
+            (f"HTTP/1.1 {r[0]}\n" + "".join(f"{k}: {v}\n" for k, v in r[1].items() if k.lower() != "set-cookie") + "\n").encode() + (r[2] or b""))
+    def send(name, m=method, u=url, extra=None, tag=None):
+        h = headers_for(name); h.update(extra or {})
+        r = hbnet.request(m, u, body.encode() if body and m not in ("GET", "HEAD") else None, headers=h, timeout=25)
+        dump(tag or name, name, m, u, h, r)
+        return r
+    markers = multi("--marker") + ([str(x) for x in (accounts.get(owner) or {}).get("markers", [])] if owner else [])
+    base = send(owner) if owner else None
+    rows = []
+    print(f"{method} {url}" + (f"   owner={owner}" if owner else "") + (f"   markers={len(markers)}" if markers else "   (no markers: compare by similarity)"))
+    if base is not None:
+        explicit = multi("--marker")
+        present = [mk for mk in markers if mk in text(base)]
+        if markers and not present:
+            print(f"  (owner markers not in this response — comparing by similarity{'; your --marker is missing: check it' if explicit else ''})")
+        markers = present
+        ok = 200 <= base[0] < 300
+        print(f"  {'OWNER':<10} {owner:<10} {base[0]} {len(base[2]):>7}B" + ("" if ok else "   ⚠ owner baseline is not 2xx — fix the request or the owner's session first"))
+        rows.append({"as": owner, "verdict": "OWNER", "status": base[0], "len": len(base[2])})
+    for n in who:
+        if n == owner: continue
+        r = send(n); v, sim = verdict(r, base, markers)
+        print(f"  {v:<10} {n:<10} {r[0] if r else '-'} {len(r[2]) if r else 0:>7}B  sim {sim:.2f}")
+        rows.append({"as": n, "verdict": v, "status": r[0] if r else None, "len": len(r[2]) if r else 0, "sim": round(sim, 3)})
+        if v == "DENIED" and "--variants" in a and method in SAFE:
+            for lab, m2, u2, ex in variants(method, url):
+                if not hbnet.host_ok(urllib.parse.urlsplit(u2).hostname): continue
+                r2 = send(n, m2, u2, ex, tag=f"{n}-{lab}"); v2, s2 = verdict(r2, base, markers)
+                if v2 in ("LEAK", "SAME") or (v2 == "DIFFERENT" and s2 >= 0.5):
+                    print(f"    ↳ {v2:<9} via {lab:<20} {r2[0]} {len(r2[2]):>7}B  sim {s2:.2f}   {m2} {u2}" + (f"  {ex}" if ex else ""))
+                    rows.append({"as": n, "variant": lab, "method": m2, "url": u2, "headers": ex, "verdict": v2, "status": r2[0], "len": len(r2[2]), "sim": round(s2, 3)})
+    outp = opt("--out", os.path.join(ROOT, "findings", "authz", "replay.jsonl"))
+    os.makedirs(os.path.dirname(outp), exist_ok=True)
+    with open(outp, "a") as f: f.write(json.dumps({"method": method, "url": url, "owner": owner, "markers": len(markers), "results": rows}) + "\n")
+    hits = [r for r in rows if r["verdict"] in ("LEAK", "SAME")]
+    print(f"[authz-replay] {len(hits)} identity/variant(s) got the owner's data" + (" → candidate: save request/response as proof" if hits else "") + f" -> {outp}")
+
+if __name__ == "__main__": main(sys.argv[1:])

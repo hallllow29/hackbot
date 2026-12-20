@@ -17,6 +17,10 @@ DC=(docker compose -f mission-control/docker-compose.yml)
 if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then export HB_UID=0 HB_GID=0
 else export HB_UID="$(id -u)" HB_GID="$(id -g)"; fi
 export HACKBOT_C2_PORT="$PORT"
+# report lint (My reports page) flags these if they ever appear in a report; they stay on this machine.
+# Add your own extra terms (real name, emails) with: export HACKBOT_PRIVATE_TERMS="term1,term2" in env.sh
+export HACKBOT_IDENTITY="$(id -un),$(hostname),$HOME,${HACKBOT_PRIVATE_TERMS:-}"
+mkdir -p findings/reports
 PODMAN=0; docker info 2>/dev/null | grep -qi podman && PODMAN=1 || { [ -n "${DOCKER_HOST:-}" ] && [[ "$DOCKER_HOST" == *podman* ]] && PODMAN=1; } || true
 health() { curl -s --max-time 3 "${URL}api/health" >/dev/null 2>&1; }
 wait_up() { for _ in $(seq 1 40); do health && return 0; sleep 1; done; return 1; }

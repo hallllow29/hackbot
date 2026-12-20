@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# labs/authz-local/run start|stop — the deliberately vulnerable practice target, in a locked-down rootless container
+# bound to 127.0.0.1:18102 only. Reach it as http://authzlab.localtest.me:18102/ (resolves to 127.0.0.1).
+set -euo pipefail; cd "$(dirname "$0")"
+case "${1:-start}" in
+  start) podman build -q -t hackbot-authzlab . >/dev/null
+         podman rm -f hackbot-authzlab >/dev/null 2>&1 || true
+         podman run -d --name hackbot-authzlab -p 127.0.0.1:18102:8000 --read-only --tmpfs /tmp --cap-drop=ALL \
+           --security-opt no-new-privileges --memory 256m --pids-limit 64 hackbot-authzlab >/dev/null
+         echo "authz-local lab: http://authzlab.localtest.me:18102/" ;;
+  stop)  podman rm -f hackbot-authzlab >/dev/null && echo "authz-local lab stopped" ;;
+esac

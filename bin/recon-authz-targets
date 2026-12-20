@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+recon-authz-targets <apex> — recon's hand-off to the access-control-agent: hosts ranked by authorization surface, with
+the concrete endpoints to test. Offline: reads findings/recon/<apex>/ only.
+
+Signals per host:
+  - object references: path segments / params that are ids (numeric, UUID, hex, base64-ish, slugs after /users/ etc.)
+    and id-like param names (id, user_id, account, org, order, invoice, doc, file, tenant, team, project …)
+  - role-only paths from logged-in recon (auth.md / urls.auth.<account>.txt): paths ONE role sees and another doesn't
+  - 401/403 paths (interesting.status.txt) — function-level / bypass material
+  - admin / internal / privileged routes from JS (js.src.routes.txt, js.endpoints*.txt) and client-side authz logic
+    (js.src.authz.txt: isAdmin, role ===, hasPermission → is the server enforcing it?)
+  - APIs: /api/, /v1/, GraphQL, OpenAPI/Swagger docs, batch/export endpoints
+  -> findings/recon/<apex>/authz.targets.md + authz.targets.jsonl
+"""
+import os, re, sys, json, glob, collections
+from urllib.parse import urlsplit, parse_qsl
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"): print(__doc__); sys.exit(0)
+APEX = sys.argv[1]; OUT = os.path.join(ROOT, "findings", "recon", APEX)
+if not os.path.isdir(OUT): sys.exit(f"recon-authz-targets: no recon at {OUT}")
+def lines(n):
+    f = os.path.join(OUT, n)
+    return [l.rstrip("\n") for l in open(f, encoding="utf-8", errors="replace") if l.strip()] if os.path.exists(f) else []
+def jl(n):
+    out = []
+    for l in lines(n):
+        try: out.append(json.loads(l))
+        except ValueError: pass
+    return out
+host = lambda u: (urlsplit(u if "://" in u else "http://" + u).hostname or "").lower()
+
+IDSEG = re.compile(r"^(\d{1,12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,40}|[A-Za-z0-9_-]{20,}={0,2}|\{[a-z_]*id\}|:[a-z_]*id)$", re.I)
+IDPARAM = re.compile(r"^(id|uid|user(_?id)?|account(_?id)?|acct|org(_?id)?|organi[sz]ation(_?id)?|team(_?id)?|tenant(_?id)?|company(_?id)?|"
+                     r"customer(_?id)?|member(_?id)?|profile(_?id)?|order(_?id)?|invoice(_?id)?|payment(_?id)?|doc(ument)?(_?id)?|file(_?id)?|"
+                     r"attachment(_?id)?|project(_?id)?|workspace(_?id)?|ticket(_?id)?|message(_?id)?|report(_?id)?|uuid|guid|ref|key|email|owner)$", re.I)
+PRIV = re.compile(r"/(admin|administrator|internal|manage(ment)?|staff|superuser|root|sudo|impersonat|backoffice|console|ops|support|moderat|billing|roles?|permissions?|users?/(all|list|export)|export|bulk|batch|debug)\b", re.I)
+API = re.compile(r"/api/|/v\d+/|graphql|/rest/|/rpc|swagger|openapi|api-docs", re.I)
+
+H = collections.defaultdict(lambda: {"ids": collections.Counter(), "idparams": collections.Counter(), "role_only": [], "denied": [],
+                                     "priv": set(), "api": 0, "authz_js": [], "examples": {}})
+def norm(u):
+    s = urlsplit(u); segs = s.path.split("/")
+    ns = ["{id}" if IDSEG.match(x or "") else x for x in segs]
+    return "/".join(ns), [x for x in segs if x and IDSEG.match(x)]
+urls = set(lines("urls.txt")) | set(lines("urls.crawl.txt")) | set(lines("js.endpoints.txt")) | set(lines("js.src.endpoints.txt"))
+urls |= {e.get("url", "") for e in jl("endpoints.jsonl")}
+for f in glob.glob(os.path.join(OUT, "urls.auth.*.txt")): urls |= set(lines(os.path.basename(f)))
+live = {host(r.get("url", "")) for r in jl("http.jsonl")} | {host(u) for u in lines("live.txt")}
+for u in urls:
+    if "://" not in u: continue
+    h = host(u)
+    if h not in live: continue
+    d = H[h]; pat, ids = norm(u)
+    if ids: d["ids"][pat] += 1; d["examples"].setdefault(pat, u)
+    for k, v in parse_qsl(urlsplit(u).query, keep_blank_values=True):
+        if IDPARAM.match(k): d["idparams"][f"{urlsplit(u).path}?{k}="] += 1; d["examples"].setdefault(f"{urlsplit(u).path}?{k}=", u)
+    if PRIV.search(urlsplit(u).path): d["priv"].add(pat)
+    if API.search(u): d["api"] += 1
+# role-only paths from auth.md
+cur = None
+for l in lines("auth.md"):
+    m = re.match(r"## (\S+) \(([^)]*)\)", l)
+    if m: cur = f"{m.group(1)} ({m.group(2)})"; continue
+    m = re.search(r"reachable ONLY as (\S+): (.*?)(?:←|$)", l)
+    if m:
+        for p in re.findall(r"`([^`]+)`", m.group(2)):
+            for h in live:
+                if any(urlsplit(u).path.startswith(p.split("{")[0]) and host(u) == h for u in urls): H[h]["role_only"].append(f"{p}  (only {m.group(1)})")
+for l in lines("interesting.status.txt"):
+    m = re.search(r"(https?://\S+)", l)
+    if m and re.search(r"\b(401|403)\b", l) and host(m.group(1)) in live: H[host(m.group(1))]["denied"].append(m.group(1))
+for l in lines("js.src.routes.txt"):
+    if PRIV.search(l):
+        for h in [x for x in live if x.split(".")[0] in ("app", "admin", "dashboard", "portal", "console", "my", "account")] or []: H[h]["priv"].add("route: " + l.split("\t")[0][:80])
+for l in lines("js.src.authz.txt"):
+    for h in [x for x in live if H[x]["api"] or H[x]["ids"]][:3]: H[h]["authz_js"].append(l[:140])
+
+rows = []
+for h, d in H.items():
+    sc = min(len(d["ids"]), 15) * 3 + min(len(d["idparams"]), 10) * 3 + len(d["role_only"]) * 6 + min(len(d["denied"]), 10) * 2 \
+         + min(len(d["priv"]), 10) * 3 + min(d["api"], 20) + min(len(d["authz_js"]), 5) * 2
+    if sc == 0: continue
+    rows.append({"host": h, "score": sc, "object_refs": [p for p, _ in d["ids"].most_common(15)], "id_params": [p for p, _ in d["idparams"].most_common(10)],
+                 "role_only": sorted(set(d["role_only"]))[:10], "denied": sorted(set(d["denied"]))[:10], "privileged": sorted(d["priv"])[:12],
+                 "api_urls": d["api"], "client_authz": d["authz_js"][:5], "examples": {k: v for k, v in list(d["examples"].items())[:20]}})
+rows.sort(key=lambda r: -r["score"])
+with open(os.path.join(OUT, "authz.targets.jsonl"), "w") as f:
+    for r in rows: f.write(json.dumps(r) + "\n")
+L = [f"# Access-control targets — {APEX}", "", f"{len(rows)} live hosts with authorization surface, ranked. Offline evidence — nothing tested.",
+     "Test with two of YOUR accounts: `bin/authz-replay --url <example> --owner <A>`.", ""]
+for i, r in enumerate(rows[:30], 1):
+    L.append(f"## {i}. {r['host']}  (score {r['score']})")
+    if r["role_only"]: L.append("- **role-only paths** (another role should be denied): " + "; ".join(f"`{x}`" for x in r["role_only"]))
+    if r["object_refs"]: L.append("- object references: " + ", ".join(f"`{x}`" for x in r["object_refs"][:10]))
+    if r["id_params"]: L.append("- id params: " + ", ".join(f"`{x}`" for x in r["id_params"][:8]))
+    if r["privileged"]: L.append("- privileged routes: " + ", ".join(f"`{x}`" for x in r["privileged"][:8]))
+    if r["denied"]: L.append("- 401/403 (bypass material): " + ", ".join(f"`{x}`" for x in r["denied"][:6]))
+    if r["client_authz"]: L.append("- client-side authz checks (server enforcing?): " + "; ".join(f"`{x}`" for x in r["client_authz"][:3]))
+    if r["api_urls"]: L.append(f"- API URLs seen: {r['api_urls']}")
+    L.append("")
+open(os.path.join(OUT, "authz.targets.md"), "w").write("\n".join(L))
+print(f"[recon-authz-targets] {APEX}: {len(rows)} hosts with authz surface -> findings/recon/{APEX}/authz.targets.md" + (f" (top: {rows[0]['host']})" if rows else ""))

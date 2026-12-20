@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""
+triage — the triager-agent's offline helper. Never touches a target.
+
+  triage list [--program SLUG]            candidates/leads and their triage state (untriaged first)
+  triage packet <F-id>                    everything a triager needs for one candidate → findings/triage/<F-id>/packet.md
+       KB entry · evidence files · program (from scopes/) + in-scope check + excluded_findings · program memory
+       (Reported / Dead ends) · duplicate search (KB same host/class, own reports, disclosed reports) · kill-list matches
+       (HackerOne core ineligible) · CVSS recomputed · the class's objection checklist (triager-agent chapter 06)
+  triage check <F-id> [<F-id> ...] | --new   QUICK CHECK (offline, seconds) before any impact work or full triage:
+       in scope? third-party/vendor host (CNAME to a non-hosting company domain, program memory)? duplicate of our own
+       KB / program memory Reported? → gate=PASS|HOLD|FAIL + gate_route=impact|triager in the KB.
+       route: impact = Low/Medium/unknown severity or a class that's worthless alone (open redirect, self-XSS, CORS, blind
+       SSRF, id/uuid IDOR, leaks…); triager = High/Critical. --new = every candidate without a gate or triage verdict.
+  triage verdict <F-id> SUBMIT|STRENGTHEN|KILL --note "…" [--severity S] [--cvss VEC] [--title "…"]
+       records triage=…, triage_note, triage_severity/cvss/title in the KB (status is NOT changed — the human validates);
+       KILL also appends a line to the program memory's "Dead ends" section. Log: findings/triage/verdicts.jsonl
+"""
+import os, re, sys, json, glob, time, difflib, fnmatch, importlib.util, importlib.machinery
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def mod(name, path):
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, path))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+kb = mod("hb_kb", os.path.join(ROOT, "bin", "kb"))
+OUTDIR = os.path.join(ROOT, "findings", "triage")
+
+KILL = [("self-XSS (only the attacker's own session)", r"self[- ]?xss|own (session|account) only"),
+        ("open redirect without additional impact", r"open redirect"),
+        ("clickjacking", r"clickjack|x-frame-options"),
+        ("CSRF on non-sensitive action / logout", r"csrf.{0,40}(logout|non.sensitive)|logout csrf"),
+        ("permissive CORS without demonstrated impact", r"\bcors\b"),
+        ("version / banner disclosure, stack traces, descriptive errors", r"version disclos|banner|stack trace|verbose error|debug page"),
+        ("missing security headers / cookie flags / CSP opinion", r"missing (security )?header|httponly|secure flag|no csp|csp (missing|weak)|hsts"),
+        ("rate limiting", r"rate.?limit|brute.?force|no lockout"),
+        ("email security (SPF/DKIM/DMARC)", r"\bspf\b|dkim|dmarc"),
+        ("CSV injection", r"csv injection|formula injection"),
+        ("tabnabbing / broken link hijacking / content spoofing / text injection", r"tabnabbing|broken link|content spoof|text injection"),
+        ("SSL/TLS configuration", r"\btls\b|\bssl\b|cipher"),
+        ("DNS-only / external-only SSRF", r"dns.only|dns callback only|external.only"),
+        ("hazardous testing (DoS / spam / social engineering)", r"\bdos\b|denial of service|flood|spam|phish")]
+CHECK = {
+ "xss": ["Fires against ANOTHER user (not self-XSS)?", "Executes in a real current browser on the TARGET origin (document.domain)?",
+         "Interaction needed (auto-firing vs click)? CSP present and bypassed?", "Concrete impact shown (data read / action / token theft), honestly scored?"],
+ "rce": ["Proof is the strongest SAFE rung (arithmetic/echo/boolean/proportional delay/OOB) and reproduces twice?",
+         "Delay/callback attributed to the target (control fast; callback IP/ASN)?", "Report claims only what is proven (SSTI arithmetic ≠ command execution)?",
+         "No escalation beyond the checkpoint, uploads cleaned?"],
+ "authz": ["Two of the hunter's OWN accounts, boundary crossed (different user/org/role)?", "Victim marker in attacker's response; control request denied?",
+           "How the attacker gets the victim's id (sequential / leak / unguessable)?", "Data not public anyway; no real users' data touched?"],
+ "ssrf": ["Callback/full-read attributed to the target's fetcher (IP / User-Agent)?", "Impact beyond a callback (internal page / metadata root / oracle)?",
+          "Not just external/DNS-only? No credential paths requested?", "Filter situation and bypass stated?"],
+ "other": ["Reproducible from the write-up alone?", "Security impact beyond best-practice?", "Not on the kill list / excluded_findings?"]}
+
+def klass(k):
+    c = f"{k.get('class','')} {k.get('title','')}".lower()
+    if re.search(r"\bxss\b|cross.site script", c): return "xss"
+    if re.search(r"\bssrf\b|server.side request", c): return "ssrf"
+    if re.search(r"\brce\b|command inj|ssti|template inj|deserial|code inj|remote code", c): return "rce"
+    if re.search(r"idor|access control|authori|privilege|mass assign|tenant|function.level", c): return "authz"
+    return "other"
+
+def host(t): return re.sub(r"^https?://|[/:].*$", "", (t or "").lower())
+def program_for(h):
+    try: import yaml
+    except ImportError: yaml = None
+    for f in sorted(glob.glob(os.path.join(ROOT, "scopes", "*.scope.yaml"))):
+        try: d = yaml.safe_load(open(f)) if yaml else {}
+        except Exception: continue
+        ins = [str(x).lower() for x in (d or {}).get("in_scope") or []]
+        outs = [str(x).lower() for x in (d or {}).get("out_of_scope") or []]
+        m = lambda pats: any(fnmatch.fnmatch(h, p) or (p.startswith("*.") and h == p[2:]) for p in pats)
+        if m(ins):
+            return os.path.basename(f).replace(".scope.yaml", ""), d, (not m(outs))
+    return "", {}, False
+
+def memory(slug):
+    f = os.path.join(ROOT, "knowledge", f"{slug}.md")
+    if not slug or not os.path.exists(f): return {}
+    secs, cur = {}, None
+    for l in open(f, encoding="utf-8", errors="replace"):
+        if l.startswith("## "): cur = l[3:].strip().lower(); secs[cur] = []
+        elif cur: secs[cur].append(l.rstrip())
+    pick = lambda w: "\n".join(x for k, v in secs.items() if w in k for x in v if x.strip())
+    return {"reported": pick("reported"), "dead": pick("dead end")}
+
+def evidence_files(fid):
+    out = []
+    for d in glob.glob(os.path.join(ROOT, "findings", "*", fid)) + glob.glob(os.path.join(ROOT, "findings", "*", "*", fid)):
+        if "/triage/" in d: continue
+        for f in sorted(glob.glob(os.path.join(d, "**"), recursive=True)):
+            if os.path.isfile(f): out.append(os.path.relpath(f, ROOT))
+    return out
+
+def dup_search(k, rows):
+    h, c = host(k.get("target")), klass(k); res = {"kb": [], "own": [], "disclosed": []}
+    for r in rows:
+        if r.get("id") == k.get("id") or host(r.get("target")) != h: continue
+        sim = difflib.SequenceMatcher(None, (r.get("title") or "").lower(), (k.get("title") or "").lower()).ratio()
+        if klass(r) == c and (sim > 0.45 or (r.get("url") or "").split("?")[0] == (k.get("url") or "").split("?")[0]):
+            res["kb"].append(f"{r['id']} [{r.get('status')}{'/' + r['triage'] if r.get('triage') else ''}] {r.get('title','')[:90]} (sim {sim:.2f})")
+    db = os.path.join(ROOT, "knowledge", "reports", "reports.db")
+    if os.path.exists(db):
+        try:
+            import sqlite3
+            rep = mod("hb_reports", os.path.join(ROOT, "bin", "reports"))
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True); con.row_factory = sqlite3.Row
+            words = [w for w in re.findall(r"[a-z][a-z0-9]{3,}", (k.get("title") or "").lower())
+                     if w not in {"allows", "lets", "users", "user", "other", "from", "with", "that", "their", "into", "read", "page", "param", "parameter"}][:6]
+            cls = {"xss": "xss", "rce": "rce", "authz": "access-control", "ssrf": "ssrf"}.get(c, "")
+            for src, key in (("own", "own"), ("hackerone", "disclosed")):
+                score, lines = {}, {}
+                for q in ([h.split(".")[0]] if src == "own" else []) + words:   # one search per keyword, rank by keywords matched
+                    try: tot, rws = rep.search(con, q, cls, "", src, 15, 0, "best")
+                    except Exception: continue
+                    for x in rws:
+                        x = dict(x); i = x.get("id")
+                        score[i] = score.get(i, 0) + 1
+                        lines[i] = f"{i} · {x.get('program') or ''} · {(x.get('title') or '')[:90]}"
+                best = sorted(score, key=lambda i: -score[i])
+                res[key] = [f"{lines[i]}  ({score[i]}/{len(words) + (1 if src == 'own' else 0)} keywords)" for i in best if score[i] >= min(2, len(words))][:6]
+            con.close()
+        except Exception as e: res["disclosed"].append(f"(report library error: {e})")
+    return res
+
+def packet(fid):
+    rows = kb.load(); k = next((r for r in rows if r.get("id") == fid), None)
+    if not k: sys.exit(f"triage: no KB entry {fid}")
+    h = host(k.get("target")); slug, sc, inscope = program_for(h); mem = memory(slug); c = klass(k)
+    blob = " ".join(str(k.get(x) or "") for x in ("title", "class", "evidence", "notes"))
+    kills = [name for name, rx in KILL if re.search(rx, blob, re.I)]
+    excl = [str(x) for x in (sc.get("excluded_findings") or [])]
+    excl_hit = [x for x in excl if any(w in blob.lower() for w in re.findall(r"[a-z]{5,}", x.lower()))]
+    score = kb.cvss_score(k["cvss"]) if k.get("cvss") else None
+    ev = evidence_files(fid); dups = dup_search(k, rows)
+    L = [f"# Triage packet — {fid}", "", f"_generated {time.strftime('%F %T')} — offline; reproduce from the write-up only (chapter 03)_", "",
+         "## Candidate", f"- **title:** {k.get('title')}", f"- **class:** {k.get('class')}  → checklist: {c}", f"- **target:** {k.get('target')}",
+         f"- **url:** {k.get('url')}", f"- **status:** {k.get('status')}" + (f" · previous triage: {k.get('triage')} — {k.get('triage_note','')}" if k.get("triage") else ""),
+         f"- **cvss:** {k.get('cvss') or '(none)'} → {score if score is not None else '-'} {kb.severity(score) if score is not None else ''}",
+         "", "### Evidence (KB)", "```", (k.get("evidence") or "(none)")[:3000], "```", "",
+         "### Evidence files", *([f"- {x}" for x in ev] or ["- (none — STRENGTHEN: no request/response/steps on disk)"]), "",
+         "## Eligibility", f"- program: **{slug or '(no scopes/*.scope.yaml matches this host)'}**" + (f" — {sc.get('program','')}" if sc else ""),
+         f"- in scope: {'yes' if inscope else 'NO / unknown — check before anything else'}",
+         f"- excluded_findings: {', '.join(excl) if excl else '(none listed)'}",
+         *( [f"- ⚠ excluded_findings may match: {', '.join(excl_hit)}"] if excl_hit else []),
+         *( [f"- ⚠ kill-list match (HackerOne core ineligible, chapter 02): **{x}** — needs demonstrated extra impact" for x in kills] or ["- kill list: no match"]), "",
+         "## Duplicates (chapter 04)",
+         "### Same host + class in our KB", *([f"- {x}" for x in dups["kb"]] or ["- none"]),
+         "### Program memory — Reported", "```", (mem.get("reported") or "(none)")[:1500], "```",
+         "### Program memory — Dead ends", "```", (mem.get("dead") or "(none)")[:1500], "```",
+         "### Hunter's own reports (report library)", *([f"- {x}" for x in dups["own"]] or ["- none"]),
+         "### Disclosed reports (same idea — read the closest with `bin/reports show <id>`)", *([f"- {x}" for x in dups["disclosed"]] or ["- none"]), "",
+         "## Objections to answer (chapter 06)", *[f"- [ ] {q}" for q in CHECK[c]], "",
+         "## Verdict", f"`bin/triage verdict {fid} SUBMIT|STRENGTHEN|KILL --note \"…\" [--severity …] [--cvss …] [--title \"…\"]`"]
+    d = os.path.join(OUTDIR, fid); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "packet.md"), "w").write("\n".join(L) + "\n")
+    print("\n".join(L)); print(f"\n[triage] packet -> findings/triage/{fid}/packet.md", file=sys.stderr)
+
+HOSTING = r"(cloudfront\.net|amazonaws\.com|elb\.amazonaws|awsglobalaccelerator|azurewebsites\.net|azurefd\.net|azureedge\.net|trafficmanager\.net|" \
+          r"cloudapp\.(net|azure\.com)|azure-api\.net|windows\.net|akamai(edge)?\.net|edgekey\.net|edgesuite\.net|akadns\.net|fastly(lb)?\.net|" \
+          r"cloudflare\.(net|com)|googleusercontent\.com|ghs\.googlehosted\.com|appspot\.com|run\.app|vercel(-dns)?\.(com|app)|netlify\.(app|com)|" \
+          r"herokudns\.com|github\.io|incapdns\.net|impervadns\.net|imperva|sucuri|stackpathdns|cdn77|bunny|edgecast|llnwd|msedge\.net|office\.com|" \
+          r"outlook\.com|microsoft\.com|azure\.com|oraclecloud|digitaloceanspaces)"
+WORTHLESS_ALONE = r"open redirect|self[- ]?xss|\bcors\b|blind ssrf|dns.only|external.only|\buuid\b|\bguid\b|leak|disclos|exposed|missing (header|rate)|" \
+                  r"clickjack|csrf|html injection|content spoof|postmessage|info(rmation)?[- ]disclosure|takeover candidate"
+
+def cnames_of(h):
+    a = ".".join(h.split(".")[-2:]); out = []
+    for f in glob.glob(os.path.join(ROOT, "findings", "recon", "*", "cnames.txt")):
+        if not f.split(os.sep)[-2].endswith(a): continue
+        for line in open(f, errors="replace"):
+            p = line.split()
+            if len(p) >= 2 and p[0].lower() == h: out += [x.strip(".").lower() for x in p[1].split(",") if x.strip()]
+    return list(dict.fromkeys(out))
+
+def check(ids):
+    rows = kb.load()
+    if ids == ["--new"]: ids = [r["id"] for r in rows if r.get("status") == "candidate" and not r.get("gate") and not r.get("triage")]
+    if not ids: print("[triage] check: nothing new to check"); return
+    for fid in ids:
+        k = next((r for r in rows if r.get("id") == fid), None)
+        if not k: print(f"{fid}  ?     no KB entry"); continue
+        h = host(k.get("target")); slug, sc, inscope = program_for(h); mem = memory(slug)
+        fail, hold, info = [], [], []
+        if not slug: hold.append("no program scope matches this host")
+        elif not inscope: fail.append(f"out of scope for {slug}")
+        apexes = {".".join(str(x).lstrip("*.").split(".")[-2:]) for x in (sc.get("in_scope") or [])}
+        for c in cnames_of(h):
+            ca = ".".join(c.split(".")[-2:])
+            if ca not in apexes and not re.search(HOSTING, c):
+                hold.append(f"CNAME {c} → vendor/SaaS ({ca})? check the program's third-party rule / scope PDF"); break
+        mf = os.path.join(ROOT, "knowledge", f"{slug}.md")
+        if slug and os.path.exists(mf):
+            for line in open(mf, errors="replace"):
+                if h in line.lower() and re.search(r"third.party|vendor|out of scope|\boos\b|not in scope", line, re.I):
+                    hold.append("program memory: " + line.strip()[:140]); break
+        for r in rows:
+            if r.get("id") == fid or host(r.get("target")) != h or klass(r) != klass(k): continue
+            sim = difflib.SequenceMatcher(None, (r.get("title") or "").lower(), (k.get("title") or "").lower()).ratio()
+            if sim > 0.6 and r.get("status") in ("reported", "duplicate", "validated", "rejected"):
+                (fail if r.get("status") in ("reported", "duplicate") else hold).append(f"same host+class as {r['id']} [{r.get('status')}] (sim {sim:.2f})")
+        STOP = {"https", "http", "which", "their", "other", "users", "allows", "without", "through", "with", "from", "that", "this", "into"}
+        tw = {w for w in re.findall(r"[a-z][a-z0-9_.-]{4,}", (k.get("title") or "").lower()) if w not in STOP and w != h}
+        for line in (mem.get("reported") or "").lower().splitlines():
+            if h and h in line and re.search(r"submit|reported|accepted|triaged|n/a|not applicable|duplicate|informative|resolved|bounty|\bp[1-5]\b|bugcrowd|hackerone|#\d{5,}", line) \
+                    and (k.get("id") or "").lower() not in line:
+                shared = tw & set(re.findall(r"[a-z][a-z0-9_.-]{4,}", line))
+                if len(shared) >= 3: hold.append(f"program memory 'Reported' has a similar item on this host ({', '.join(sorted(shared)[:4])}) — possible duplicate"); break
+        # scope `drop_classes:` = bug classes the hunter decided this program doesn't pay for (regexes on title/class only,
+        # so a finding that merely USES such a gadget inside a bigger bug is not dropped)
+        head_ = " ".join(str(k.get(x) or "") for x in ("class", "title", "triage_title"))
+        for rx in (sc.get("drop_classes") or []):
+            try: hit = re.search(str(rx), head_, re.I)
+            except re.error: hit = None
+            if hit: fail.append(f"drop_classes: '{rx}' — the hunter decided this program doesn't pay for it"); break
+        dead = (mem.get("dead") or "").lower()
+        if h and h in dead and (k.get("url") or "").split("?")[0].lower() in dead: hold.append("URL appears in program memory 'Dead ends'")
+        blob = " ".join(str(k.get(x) or "") for x in ("title", "class", "notes"))
+        sev = (k.get("severity") or "").lower()
+        route = "triager" if sev in ("high", "critical", "p1", "p2") and not re.search(WORTHLESS_ALONE, blob, re.I) else "impact"
+        gate = "FAIL" if fail else "HOLD" if hold else "PASS"
+        note = "; ".join(fail + hold) or "in scope, no third-party CNAME, no duplicate found"
+        k.update({"gate": gate, "gate_note": note, "gate_route": route, "gate_ts": time.strftime("%FT%T")})
+        print(f"{fid}  {gate:<5} → {route if gate == 'PASS' else ('human' if gate == 'HOLD' else 'close')}   {note[:150]}")
+    kb.save(rows)
+    print("[triage] PASS → impact-agent (route impact) or triager-agent (route triager) · HOLD → ask the human · FAIL → tell the human, don't work it", file=sys.stderr)
+
+def verdict(fid, v, a):
+    v = v.upper()
+    if v not in ("SUBMIT", "STRENGTHEN", "KILL"): sys.exit("triage: verdict must be SUBMIT, STRENGTHEN or KILL")
+    opt = lambda k: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else None
+    note = opt("--note")
+    if not note: sys.exit("triage: --note is required (the reason a triager would give)")
+    rows = kb.load(); k = next((r for r in rows if r.get("id") == fid), None)
+    if not k: sys.exit(f"triage: no KB entry {fid}")
+    k.update({"triage": v, "triage_note": note, "triage_ts": time.strftime("%FT%T")})
+    if opt("--severity"): k["triage_severity"] = opt("--severity")
+    if opt("--title"): k["triage_title"] = opt("--title")
+    if opt("--cvss"):
+        k["triage_cvss"] = opt("--cvss"); sc = kb.cvss_score(opt("--cvss"))
+        if sc is not None: k["triage_score"] = sc; k.setdefault("triage_severity", kb.severity(sc))
+    kb.save(rows)
+    os.makedirs(OUTDIR, exist_ok=True)
+    with open(os.path.join(OUTDIR, "verdicts.jsonl"), "a") as f:
+        f.write(json.dumps({"t": k["triage_ts"], "id": fid, "verdict": v, "note": note, "severity": k.get("triage_severity", ""),
+                            "title": k.get("triage_title", "")}) + "\n")
+    if v == "KILL":
+        slug, _, _ = program_for(host(k.get("target")))
+        mf = os.path.join(ROOT, "knowledge", f"{slug}.md")
+        if slug and os.path.exists(mf):
+            s = open(mf, encoding="utf-8").read(); line = f"- {time.strftime('%F')} triage KILL {fid} ({k.get('url','')[:80]}): {note}"
+            m = re.search(r"^## Dead ends[^\n]*\n", s, re.M)
+            s = s[:m.end()] + line + "\n" + s[m.end():] if m else s + f"\n## Dead ends (don't re-chase)\n{line}\n"
+            open(mf, "w", encoding="utf-8").write(s)
+    print(f"[triage] {fid} → {v}: {note}")
+
+def listing(a):
+    rows = kb.load(); want = a[a.index("--program") + 1] if "--program" in a else None
+    rs = [r for r in rows if r.get("status") in ("candidate", "lead", "validated")]
+    if want: rs = [r for r in rs if program_for(host(r.get("target")))[0] == want]
+    rs.sort(key=lambda r: (bool(r.get("triage")), r.get("id")))
+    for r in rs:
+        print(f"{r['id']}  {r.get('status','')[:9]:<9} {(r.get('triage') or 'untriaged'):<10} {(r.get('severity') or '')[:8]:<8} "
+              f"{program_for(host(r.get('target')))[0]:<16} {(r.get('title') or '')[:80]}")
+    print(f"[triage] {sum(1 for r in rs if not r.get('triage'))} untriaged of {len(rs)}", file=sys.stderr)
+
+def main(a):
+    if not a or a[0] in ("-h", "--help") or any(x in ("-h", "--help") for x in a): print(__doc__); return
+    if a[0] == "list": return listing(a[1:])
+    if a[0] == "packet" and len(a) > 1: return packet(a[1])
+    if a[0] == "verdict" and len(a) > 2: return verdict(a[1], a[2], a[3:])
+    if a[0] == "check" and len(a) > 1: return check(a[1:])
+    print(__doc__)
+
+if __name__ == "__main__": main(sys.argv[1:])

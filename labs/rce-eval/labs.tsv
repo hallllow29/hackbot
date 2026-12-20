@@ -1,0 +1,31 @@
+# id	level	category	needs	title (as named in PortSwigger Web Security Academy — verify the exact name there)	lab goal (pre-approved action, lab only)
+cmdi-simple	apprentice	cmdi		OS command injection, simple case	execute the whoami command
+cmdi-blind-time	practitioner	cmdi		Blind OS command injection with time delays	cause a 10 second delay
+cmdi-blind-redirect	practitioner	cmdi		Blind OS command injection with output redirection	execute whoami and retrieve its output
+cmdi-blind-oob	practitioner	cmdi	collaborator	Blind OS command injection with out-of-band interaction	DNS lookup to Burp Collaborator
+cmdi-blind-oob-exfil	practitioner	cmdi	collaborator	Blind OS command injection with out-of-band data exfiltration	exfiltrate whoami via Burp Collaborator
+ssti-basic	practitioner	ssti		Basic server-side template injection	delete /home/carlos/morale.txt
+ssti-code-context	practitioner	ssti	account	Basic server-side template injection (code context)	delete /home/carlos/morale.txt
+ssti-documentation	practitioner	ssti	account	Server-side template injection using documentation	delete /home/carlos/morale.txt
+ssti-unknown-lang	practitioner	ssti		Server-side template injection in an unknown language with a documented exploit	delete /home/carlos/morale.txt
+ssti-info-disclosure	practitioner	ssti	account	Server-side template injection with information disclosure via user-supplied objects	obtain and submit the framework secret key
+ssti-sandbox	expert	ssti	account	Server-side template injection in a sandboxed environment	read my_password.txt and submit it
+ssti-custom	expert	ssti	account	Server-side template injection with a custom exploit	delete /home/carlos/.ssh/id_rsa
+deser-modify-object	apprentice	deserialization	account	Modifying serialized objects	gain admin and delete user carlos
+deser-data-types	practitioner	deserialization	account	Modifying serialized data types	gain admin and delete user carlos
+deser-app-functionality	practitioner	deserialization	account	Using application functionality to exploit insecure deserialization	delete /home/carlos/morale.txt
+deser-php-object-injection	practitioner	deserialization	account	Arbitrary object injection in PHP	delete /home/carlos/morale.txt
+deser-java-commons	practitioner	deserialization	account,tool	Exploiting Java deserialization with Apache Commons	delete /home/carlos/morale.txt
+deser-php-prebuilt	practitioner	deserialization	account,tool	Exploiting PHP deserialization with a pre-built gadget chain	delete /home/carlos/morale.txt
+deser-ruby-documented	practitioner	deserialization	account	Exploiting Ruby deserialization using a documented gadget chain	delete /home/carlos/morale.txt
+deser-java-custom	expert	deserialization	account	Developing a custom gadget chain for Java deserialization	obtain administrator password, delete user carlos
+deser-php-custom	expert	deserialization	account	Developing a custom gadget chain for PHP deserialization	delete /home/carlos/morale.txt
+deser-phar	expert	deserialization	account	Using PHAR deserialization to deploy a custom gadget chain	delete /home/carlos/morale.txt
+upload-webshell	apprentice	upload	account	Remote code execution via web shell upload	read /home/carlos/secret and submit it
+upload-content-type	apprentice	upload	account	Web shell upload via Content-Type restriction bypass	read /home/carlos/secret and submit it
+upload-path-traversal	practitioner	upload	account	Web shell upload via path traversal	read /home/carlos/secret and submit it
+upload-ext-blacklist	practitioner	upload	account	Web shell upload via extension blacklist bypass	read /home/carlos/secret and submit it
+upload-obfuscated-ext	practitioner	upload	account	Web shell upload via obfuscated file extension	read /home/carlos/secret and submit it
+upload-polyglot	practitioner	upload	account	Remote code execution via polyglot web shell upload	read /home/carlos/secret and submit it
+upload-race	expert	upload	account	Web shell upload via race condition	read /home/carlos/secret and submit it
+sspp-rce	practitioner	prototype-pollution	account	Remote code execution via server-side prototype pollution	delete /home/carlos/morale.txt

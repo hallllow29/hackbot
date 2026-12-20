@@ -38,26 +38,64 @@ def load_scope(path):
     return in_scope, out_scope
 
 
-def host_of(target):
+def _strip(target):
     t = target.strip()
-    t = re.sub(r"^[a-zA-Z]+://", "", t)   # strip scheme
-    t = t.split("/", 1)[0]                # strip path
+    return re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", t)   # strip scheme
+
+
+def host_of(target):
+    t = _strip(target).split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
     t = t.split("@", 1)[-1]               # strip userinfo
-    t = t.split(":", 1)[0]                # strip port
-    return t.lower()
+    if t.startswith("["):                 # [IPv6]:port
+        return t[1:t.find("]")].lower() if "]" in t else t[1:].lower()
+    try:                                  # bare IPv6 (no port possible)
+        return str(ipaddress.ip_address(t)).lower()
+    except ValueError:
+        pass
+    return t.split(":", 1)[0].lower()     # strip port
+
+
+def hostpath_of(target):
+    """host + path (no query/fragment), lower-case: what path rules are matched against"""
+    t = _strip(target).split("?", 1)[0].split("#", 1)[0]
+    path = "/" + t.split("/", 1)[1] if "/" in t else "/"
+    return host_of(target) + path.lower()
+
+
+def is_cidr(p):
+    try:
+        ipaddress.ip_network(p, strict=False); return "/" in p
+    except ValueError:
+        return False
+
+
+def is_path_rule(p):
+    return "/" in p and not is_cidr(p)
 
 
 def matches(host, patterns):
     for p in patterns:
         pl = p.lower()
+        if is_path_rule(pl):
+            continue                      # path rules are checked by path_hit()
         if fnmatch.fnmatch(host, pl):
             return p
-        # CIDR entries (e.g. 164.5.0.0/17) match IP targets inside them
+        # CIDR entries (e.g. 164.5.0.0/17, 2a00:1ba0:2::/48) match IP targets inside them
         try:
             if ipaddress.ip_address(host) in ipaddress.ip_network(pl, strict=False):
                 return p
         except ValueError:
             pass
+    return None
+
+
+def path_hit(target, patterns):
+    """out_of_scope path rules like '*/arcgis/*' or 'data.wien.gv.at/daten/*' (scheme ignored)"""
+    hp = hostpath_of(target)
+    for p in patterns:
+        pl = _strip(p.lower())
+        if is_path_rule(pl) and (fnmatch.fnmatch(hp, pl) or fnmatch.fnmatch(hp + "/", pl)):
+            return p
     return None
 
 
@@ -68,7 +106,10 @@ def check(target, in_scope, out_scope):
     hit = matches(host, out_scope)
     if hit:
         return False, host, f"matches out_of_scope '{hit}'"
-    hit = matches(host, in_scope)
+    hit = path_hit(target, out_scope)
+    if hit:
+        return False, host, f"path matches out_of_scope '{hit}'"
+    hit = matches(host, [_strip(p).split("/", 1)[0] if is_path_rule(p) else p for p in in_scope])
     if hit:
         return True, host, f"in_scope '{hit}'"
     return False, host, "no in_scope match (default-deny)"
@@ -84,6 +125,15 @@ def main():
         sys.exit(1)
 
     args = sys.argv[1:]
+    if args == ["--path-regex"]:          # crawler exclusion regex for the out_of_scope path rules ("" if none)
+        rx = []
+        for p in out_scope:
+            if not is_path_rule(p): continue
+            host, _, path = _strip(p.lower()).partition("/")
+            stem = path.rstrip("*").rstrip("/")
+            body = (re.escape("/" + stem) + "(/|$|\\?)") if stem else "(/|$|\\?|:)"
+            rx.append(("//" + re.escape(host).replace("\\*", "[^/]*") if host not in ("*", "") else "") + body)
+        print("|".join(rx)); sys.exit(0)
     if args == ["-"]:
         args = [l for l in sys.stdin.read().split() if l]
 

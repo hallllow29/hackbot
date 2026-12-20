@@ -1,0 +1,12 @@
+# Scope for the local rce-agent practice target (labs/authz-local). Activate only while testing:
+#   cp labs/authz-local/authzlab.scope.yaml scopes/ && bin/program use authzlab
+program: "authz-local practice lab"
+policy_url: "labs/authz-local/app.py"
+in_scope:
+  - "authzlab.localtest.me"
+out_of_scope: []
+limits:
+  max_rps: 5
+  no_dos: true
+  destructive_actions: deny
+excluded_findings: []

@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""
+writeup — the reporter-agent's offline helper. Never touches a target.
+
+  writeup list [--program SLUG]           triaged SUBMIT findings and whether they have a report yet
+  writeup packet <F-id> [<F-id> ...]      everything needed to write ONE report (several ids = one chained report)
+       → findings/reports/<ids>/packet.md : KB entries · triage verdict/title/severity/CVSS/note · triage.md + repro notes ·
+       evidence files (request/response, screenshots, steps) · program platform, header, account rules, exclusions ·
+       program memory (Reported) · the hunter's own past reports as voice examples · a report skeleton
+  writeup lint <report.md>                checks a draft before the human reads it: required sections, every step has an
+       expected result, placeholders left, secrets/cookies/JWTs, the hunter's local identity (username/hostname/email/home
+       path), AI-sounding phrases, broken code fences, repro.sh syntax. Exit 1 if anything blocks.
+  writeup done <F-id>[,<F-id>…] <report.md>   records report=<path> + report_ts in the KB (status is NOT changed)
+"""
+import os, re, sys, json, glob, time, socket, getpass, subprocess, importlib.util, importlib.machinery
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def mod(name, path):
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, path))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+kb = mod("hb_kb", os.path.join(ROOT, "bin", "kb"))
+tri = mod("hb_triage", os.path.join(ROOT, "bin", "triage"))
+OUT = os.path.join(ROOT, "findings", "reports")
+
+AI_TELLS = [r"\bdelve", r"\bit(?:'| i)s (?:important|worth|crucial) to note", r"\bfurthermore\b", r"\bmoreover\b", r"\bin conclusion\b",
+            r"\bseamless", r"\brobust\b", r"\bleverag", r"\butiliz", r"\bcomprehensive\b", r"\bplethora\b", r"\bmeticulous", r"\bpivotal\b",
+            r"\bunderscore", r"\bin today's\b", r"\bnavigat(?:e|ing) the\b", r"\bas an ai\b", r"\bI hope this (?:report )?finds you",
+            r"\bthis vulnerability poses a significant\b", r"\bsevere(?:ly)? (?:compromise|impact) the (?:entire|whole)\b", r"\bfull(?:y)? compromise",
+            r"\btapestry\b", r"\bcutting-edge\b", r"\bgame.changer\b", r"\bkindly\b", r"\bplease do not hesitate\b"]
+PLACEHOLDERS = [r"\[fill in\]", r"\bTODO\b", r"\bTBD\b", r"\bXXX\b", r"\blorem ipsum\b", r"<INSERT", r"\[insert"]
+SECRETS = [(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}", "JWT"),
+           (r"(?i)\bauthorization:\s*bearer\s+(?!<|\[|REDACTED|\$)[A-Za-z0-9._~+/=-]{16,}", "bearer token"),
+           (r"(?i)\b(?:cookie|set-cookie):\s*[^\n]*=(?!<|\[|REDACTED|\$)[A-Za-z0-9%._~+/=-]{20,}", "cookie value"),
+           (r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token)\s*[=:]\s*['\"]?(?!<|\[|REDACTED|\$|\*)[^\s'\"]{6,}", "credential"),
+           (r"\bAKIA[0-9A-Z]{16}\b", "AWS key"), (r"\bgh[pousr]_[A-Za-z0-9]{30,}", "GitHub token"), (r"\bxox[baprs]-[A-Za-z0-9-]{10,}", "Slack token")]
+
+def ids_of(arg): return [x.strip() for x in re.split(r"[,\s]+", arg) if x.strip()]
+def folder(ids): return os.path.join(OUT, "-".join(ids))
+def load(fid, rows):
+    k = next((r for r in rows if r.get("id") == fid), None)
+    if not k: sys.exit(f"writeup: no KB entry {fid}")
+    return k
+
+GENERIC = {"root", "user", "app", "node", "ubuntu", "kali", "parrot", "admin", "localhost", "/root", "/home"}
+def identity():
+    """This machine's identity terms. In the dashboard container they come from HACKBOT_IDENTITY (set by bin/mission-control)."""
+    env = os.environ.get("HACKBOT_IDENTITY")
+    if env is not None: return {v.strip() for v in env.split(",") if len(v.strip()) > 2 and v.strip().lower() not in GENERIC}
+    me = set()
+    for v in (getpass.getuser(), socket.gethostname(), os.path.expanduser("~")):
+        if v and len(v) > 2 and v.lower() not in GENERIC: me.add(v)
+    me |= {v.strip() for v in os.environ.get("HACKBOT_PRIVATE_TERMS", "").split(",") if len(v.strip()) > 2}   # set by the human in env.sh
+    return me
+
+# The hunter's PUBLIC platform identity is allowed in reports, even when the handle equals the local username:
+# test-account emails on the platforms' researcher domains and the program identification header value.
+PUBLIC_ID = re.compile(r"[\w.+-]+@(?:bugcrowdninja\.com|wearehackerone\.com|intigriti\.me|yeswehack\.ninja)|bugcrowd-[\w-]+", re.I)
+def _public_ok(text): return PUBLIC_ID.sub(" ", text)
+
+def own_examples(slug, n=3):
+    """The hunter's own past reports — voice examples. Accepted ones first."""
+    out = []
+    for f in sorted(glob.glob(os.path.join(OUT, "*", "report.md")) + glob.glob(os.path.join(OUT, "*.md")), key=os.path.getmtime, reverse=True):
+        out.append(os.path.relpath(f, ROOT))
+    return out[:n]
+
+def listing(a):
+    rows = kb.load(); want = a[a.index("--program") + 1] if "--program" in a else None
+    rs = [r for r in rows if r.get("triage") == "SUBMIT" or r.get("report")]
+    if want: rs = [r for r in rs if tri.program_for(tri.host(r.get("target")))[0] == want]
+    for r in rs:
+        rep = r.get("report") or ""
+        print(f"{r['id']}  {(r.get('triage_severity') or r.get('severity') or '')[:8]:<8} {r.get('status','')[:10]:<10} "
+              f"{('report: ' + rep) if rep else 'NO REPORT':<44} {(r.get('triage_title') or r.get('title') or '')[:80]}")
+    print(f"[writeup] {sum(1 for r in rs if not r.get('report'))} SUBMIT finding(s) without a report", file=sys.stderr)
+
+def packet(ids):
+    rows = kb.load(); ks = [load(i, rows) for i in ids]
+    h = tri.host(ks[0].get("target")); slug, sc, inscope = tri.program_for(h); mem = tri.memory(slug)
+    d = folder(ids); os.makedirs(d, exist_ok=True)
+    L = [f"# Report packet — {' + '.join(ids)}", "", f"_generated {time.strftime('%F %T')} — offline. Write the report from THIS, the files below, and your dry run. Nothing invented._", ""]
+    for k in ks:
+        fid = k["id"]; tdir = os.path.join(ROOT, "findings", "triage", fid)
+        L += [f"## {fid}", f"- **KB title:** {k.get('title')}", f"- **triage:** {k.get('triage') or 'UNTRIAGED — stop: the triager runs first'}"
+              + (f" · {k.get('triage_ts','')}" if k.get("triage") else ""),
+              f"- **triage title:** {k.get('triage_title') or '-'}", f"- **triage severity / CVSS:** {k.get('triage_severity') or k.get('severity') or '-'} · "
+              f"{k.get('triage_cvss') or k.get('cvss') or '-'} ({k.get('triage_score') or ''})",
+              f"- **triage note (impact a triager accepts):** {k.get('triage_note') or '-'}",
+              f"- **class:** {k.get('class')} · **target:** {k.get('target')} · **url:** {k.get('url')}",
+              f"- **status:** {k.get('status')}" + (f" · existing report: {k.get('report')}" if k.get("report") else ""),
+              "", "### Evidence (KB)", "```", (k.get("evidence") or "(none)")[:4000], "```", "",
+              "### Notes (KB)", "```", (k.get("notes") or "(none)")[:2500], "```", "",
+              "### Evidence files (read every one you cite)", *([f"- {x}" for x in tri.evidence_files(fid)] or ["- (none)"])]
+        for f in sorted(glob.glob(os.path.join(tdir, "**", "*"), recursive=True)):
+            if os.path.isfile(f) and not f.endswith("packet.md"): L.append(f"- {os.path.relpath(f, ROOT)}  (triager)")
+        tm = os.path.join(tdir, "triage.md")
+        if os.path.exists(tm): L += ["", "### Triager's write-up (triage.md)", "```", open(tm, errors="replace").read()[:5000], "```"]
+        L.append("")
+    acc = sc.get("accounts") or sc.get("test_accounts") or ""
+    L += ["## Program", f"- **program:** {slug or '?'} — {sc.get('program','')} · platform: {sc.get('platform','?')} · in scope: {'yes' if inscope else 'NO/unknown'}",
+          f"- **policy:** {sc.get('policy_url','-')}", f"- **required header:** {'set (name it in Testing notes, value from the program rules)' if os.environ.get('HACKBOT_BB_HEADER') else 'none set for this program'}",
+          f"- **test account rules:** {acc or 'see program memory'}", f"- **excluded findings:** {', '.join(map(str, sc.get('excluded_findings') or [])) or '-'}",
+          "", "### Already reported on this program (don't contradict, link if related)", "```", (mem.get("reported") or "(none)")[:1500], "```", "",
+          "## Voice examples — the hunter's own past reports (match this tone, not the facts)", *([f"- {x}" for x in own_examples(slug)] or ["- none yet: follow chapter 01"]), "",
+          "## Output", f"- report → `{os.path.relpath(d, ROOT)}/report.md`", f"- reproduction script (when the bug is HTTP-reproducible) → `{os.path.relpath(d, ROOT)}/repro.sh`",
+          f"- screenshots you cite → `{os.path.relpath(d, ROOT)}/img/`", f"- then `bin/writeup lint {os.path.relpath(d, ROOT)}/report.md` and `bin/writeup done {','.join(ids)} {os.path.relpath(d, ROOT)}/report.md`",
+          "", "## Skeleton (chapter 02)", "```markdown", SKELETON, "```"]
+    open(os.path.join(d, "packet.md"), "w").write("\n".join(L) + "\n")
+    print("\n".join(L)); print(f"\n[writeup] packet -> {os.path.relpath(d, ROOT)}/packet.md", file=sys.stderr)
+
+SKELETON = """# <Bug> in <feature / endpoint> lets <who> <do what>
+
+**Target:** <host>  ·  **Severity:** <rating> — CVSS <score> `<vector>` (<VRT/category>)
+
+## Summary
+<2–4 plain sentences: what is broken, where, who can abuse it, what they get.>
+
+## What you need
+- <accounts with roles, e.g. "two accounts: A (attacker) and B (victim), both normal users">
+- <browser / curl / Burp — nothing exotic>
+- <values you will reuse, e.g. "B's order id from step 3">
+
+## Steps to reproduce
+1. <one action>.
+   ```
+   <exact request / command / URL — copy-paste ready>
+   ```
+   **You should see:** <exact status / text / value>.
+2. ...
+
+<Optional: "Or run `repro.sh` — it does steps 2–5 and prints PASS/FAIL.">
+
+## Proof
+<screenshot(s) with one-line captions; trimmed request/response with the key line pointed out>
+
+## Impact
+<concrete: what an attacker gets or does, to whom, under what conditions. Honest limits included.>
+
+## Fix
+<1–3 sentences, root cause.>
+
+## Testing notes
+<own accounts only, rate, header, cleanup done, date/time tested (UTC).>"""
+
+def lint(path):
+    if not os.path.exists(path): sys.exit(f"writeup: no file {path}")
+    B, W = lint_check(open(path, encoding="utf-8", errors="replace").read(), os.path.dirname(os.path.abspath(path)))
+    for x in B: print(f"BLOCK  {x}")
+    for x in W: print(f"warn   {x}")
+    print(f"[writeup] {len(B)} blocker(s), {len(W)} warning(s) — {'fix the blockers' if B else 'OK for the human to read'}")
+    sys.exit(1 if B else 0)
+
+def lint_check(t, base):
+    """-> (blockers, warnings). base = the report's folder (for repro.sh and images). Used by the dashboard too."""
+    B, W = [], []
+    low = t.lower()
+    title = next((l for l in t.splitlines() if l.startswith("# ")), "")
+    if not title: B.append("no '# Title' line")
+    elif len(title) > 160: W.append(f"title is {len(title)} chars — a triager reads ~100; move detail to the Summary")
+    if re.search(r"\b(possible|potential|might be)\b", title, re.I): W.append("title hedges ('possible/potential') — say what you proved, or don't report")
+    for sec, rx in (("Summary", r"^##\s+summary"), ("Steps to reproduce", r"^##\s+(steps|how to reproduce|reproduction)"), ("Impact", r"^##\s+impact")):
+        if not re.search(rx, t, re.I | re.M): B.append(f"missing section: {sec}")
+    if not re.search(r"^##\s+(fix|remediation|recommendation)", t, re.I | re.M): W.append("no Fix/Remediation section")
+    if not re.search(r"^##\s+(what you need|prerequisites|setup|requirements)", t, re.I | re.M): W.append("no 'What you need' section — list accounts/roles/tools up front")
+    # steps: numbered items and expected results
+    m = re.search(r"^##\s+(steps|how to reproduce|reproduction)[^\n]*\n(.*?)(?=^##\s|\Z)", t, re.I | re.M | re.S)
+    if m:
+        body = m.group(2); steps = re.findall(r"^\s*\d+\.\s", body, re.M)
+        exp = len(re.findall(r"(?i)you should see|expected|→|->\s|returns|response:", body))
+        if not steps: B.append("Steps section has no numbered steps")
+        elif exp < max(1, len(steps) // 2): W.append(f"{len(steps)} steps but only {exp} say what the reader should see — add 'You should see: …'")
+        if re.search(r"(?i)\b(as before|same as above|etc\.?|and so on|similarly)\b", body): W.append("vague step wording ('as before / etc.') — write the step out")
+        if len(steps) > 15: W.append(f"{len(steps)} steps — split setup from the attack, or ship repro.sh")
+    if t.count("```") % 2: B.append("unbalanced ``` code fence — payloads will be mangled")
+    for rx in PLACEHOLDERS:
+        for x in re.finditer(rx, t, re.I): B.append(f"placeholder left: '{x.group(0)}' (line {t[:x.start()].count(chr(10)) + 1})")
+    for rx, what in SECRETS:
+        for x in re.finditer(rx, t): B.append(f"possible {what} in clear (line {t[:x.start()].count(chr(10)) + 1}) — redact to <REDACTED>")
+    lowp = _public_ok(low)   # the substitution keeps newlines, so line numbers stay right
+    for v in identity():
+        if v.lower() in lowp: B.append(f"local identity leaked (username/hostname/email/home path, line {lowp[:lowp.index(v.lower())].count(chr(10)) + 1}) — remove it")
+    tells = [x.group(0) for rx in AI_TELLS for x in re.finditer(rx, t, re.I)]
+    if tells: W.append("sounds machine-written: " + ", ".join(sorted(set(tells))[:8]) + " — rewrite plainly (chapter 01)")
+    em = t.count("—"); words = max(1, len(t.split()))
+    if em / words > 0.02: W.append(f"{em} em dashes in {words} words — use full stops and commas")
+    bold = len(re.findall(r"\*\*[^*]+\*\*", t))
+    if bold > max(12, words // 60): W.append(f"{bold} bold spans — bold only the 2–3 things a triager must not miss")
+    if re.search(r"[\U0001F300-\U0001FAFF]", t): W.append("emoji in report")
+    if not re.search(r"20\d\d-\d\d-\d\d", t): W.append("no test date — say when you observed it (UTC)")
+    rp = os.path.join(base, "repro.sh")
+    if os.path.exists(rp):
+        r = subprocess.run(["bash", "-n", rp], capture_output=True, text=True)
+        if r.returncode: B.append(f"repro.sh syntax error: {r.stderr.strip()[:200]}")
+        rt = open(rp, errors="replace").read()
+        for rx, what in SECRETS:
+            if re.search(rx, rt): B.append(f"repro.sh contains a {what} — take it from an env var / argument instead")
+        for v in identity():
+            if v.lower() in _public_ok(rt).lower(): B.append("repro.sh contains your local identity — remove it")
+    for img in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", t):
+        if not re.match(r"https?://", img) and not os.path.exists(os.path.join(base, img)): B.append(f"image not found: {img}")
+    return B, W
+
+def done(ids, path):
+    if not os.path.exists(path): sys.exit(f"writeup: no file {path}")
+    rows = kb.load(); rel = os.path.relpath(os.path.abspath(path), ROOT)
+    for fid in ids:
+        k = load(fid, rows); k["report"] = rel; k["report_ts"] = time.strftime("%FT%T")
+    kb.save(rows); print(f"[writeup] {', '.join(ids)} → report {rel} (status unchanged — the human submits)")
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    if a[0] == "list": return listing(a[1:])
+    if a[0] == "packet" and len(a) > 1: return packet([i for x in a[1:] for i in ids_of(x)])
+    if a[0] == "lint" and len(a) > 1: return lint(a[1])
+    if a[0] == "done" and len(a) > 2: return done(ids_of(a[1]), a[2])
+    print(__doc__)
+
+if __name__ == "__main__": main(sys.argv[1:])

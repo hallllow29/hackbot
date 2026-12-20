@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# ysoserial — wrapper for ~/tools/ysoserial-all.jar (frohoff/ysoserial) with the --add-opens flags modern Java needs.
+# OFFLINE payload generator: it never sends anything. rce-agent rule: URLDNS (DNS-only) without checkpoint; command
+# gadgets only after the human's OK.   Usage: bin/ysoserial URLDNS "http://$(bin/oob url deser-x)/" | base64 -w0
+JAR="${YSOSERIAL_JAR:-$HOME/tools/ysoserial-all.jar}"
+[ -f "$JAR" ] || { echo "ysoserial: $JAR missing — curl -sSL -o ~/tools/ysoserial-all.jar https://github.com/frohoff/ysoserial/releases/latest/download/ysoserial-all.jar" >&2; exit 1; }
+exec java --add-opens=java.xml/com.sun.org.apache.xalan.internal.xsltc.trax=ALL-UNNAMED \
+  --add-opens=java.xml/com.sun.org.apache.xalan.internal.xsltc.runtime=ALL-UNNAMED \
+  --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED \
+  --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/sun.reflect.annotation=ALL-UNNAMED \
+  -jar "$JAR" "$@"

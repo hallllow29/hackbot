@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# phpggc — wrapper for ~/tools/phpggc (ambionics). OFFLINE payload generator. Prefer INFO/SSRF-type chains for proofs;
+# RCE/FW chains only after the human's OK.   Usage: bin/phpggc -l laravel   |   bin/phpggc -i Monolog/RCE1
+D="${PHPGGC_DIR:-$HOME/tools/phpggc}"
+[ -x "$D/phpggc" ] || { echo "phpggc: $D missing — git clone --depth 1 https://github.com/ambionics/phpggc ~/tools/phpggc" >&2; exit 1; }
+exec "$D/phpggc" "$@"

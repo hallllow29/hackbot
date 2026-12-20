@@ -34,9 +34,33 @@ case "$cmd" in
       exit 1
     fi
     sleep "$(awk "BEGIN{print 1/$RPS}")"          # crude rate limit
+    # the BB header belongs to one program: drop it while another program is active
+    if [ -n "${HACKBOT_BB_HEADER_FOR:-}" ] && ! grep -q "^program:.*${HACKBOT_BB_HEADER_FOR}" "$HERE/scope.yaml" 2>/dev/null; then HACKBOT_BB_HEADER=""; fi
+    # limits "stop_on_500: true": the program is alerted on every 500 -> after the first 500 on an endpoint (host+path)
+    # it is refused, across runs, until the human clears findings/stop500.txt (shared with bin/hbnet.py)
+    S500=0; ST="$HERE/findings/stop500.txt"
+    awk '/^limits:/{l=1;next} /^[^ \t#]/{l=0} l && /stop_on_500:[ \t]*true/{f=1} END{exit !f}' "$HERE/scope.yaml" 2>/dev/null && S500=1
+    ep="$(printf '%s' "$url" | sed -E 's#^[a-zA-Z]+://##; s/[?#].*//' | awk -F/ '{h=tolower($1); sub(/:[0-9]+$/,"",h); p=substr($0,length($1)+1); if(p=="")p="/"; print h p}')"
+    if [ "$S500" = 1 ] && [ -f "$ST" ] && cut -f1 "$ST" | grep -qxF "$ep"; then
+      echo "STOP500 refused: $ep returned 500 before (findings/stop500.txt). Tell the human." >&2; exit 4
+    fi
+    WO=(); stf=""
+    if [ "$S500" = 1 ]; then
+      case " $* " in *" -w "*|*" --write-out "*) echo "caido: note — your -w replaces the 500 check for this request" >&2 ;;
+        *) stf="$(mktemp)"; WO=(-w "%output{$stf}%{http_code}") ;; esac
+    fi
     # Program-required identification header (e.g. "X-Bug-Bounty: <your-handle>")
     curl -sS --cacert "${CAIDO_CA:-$HOME/.config/caido-ca.pem}" -x "$CAIDO_PROXY" --max-time 30 \
-      ${HACKBOT_BB_HEADER:+-H "$HACKBOT_BB_HEADER"} "$@" "$url"
+      ${HACKBOT_BB_HEADER:+-H "$HACKBOT_BB_HEADER"} "${WO[@]}" "$@" "$url"; rc=$?
+    if [ -n "$stf" ]; then
+      if [ "$(cat "$stf" 2>/dev/null)" = 500 ]; then
+        mkdir -p "$HERE/findings"; m="GET"; prev=""; for a in "$@"; do case "$prev" in -X|--request) m="$a";; esac; prev="$a"; done
+        printf '%s\t%s\t%s\n' "$ep" "$m" "$(date +%Y-%m-%dT%H:%M:%S)" >> "$ST"
+        echo "STOP500 $ep returned 500: the program is alerted on 500s. Endpoint now blocked; stop and tell the human." >&2
+      fi
+      rm -f "$stf"
+    fi
+    exit $rc
     ;;
   gql)
     q="$1"

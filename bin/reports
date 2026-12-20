@@ -11,13 +11,15 @@ reports — a local SQLite library of bug bounty reports: publicly DISCLOSED Hac
   reports search <words> [--class xss] [--type stored|reflected|dom|generic] [--own] [--limit 20]
   reports show <id>             print one report (e.g. H1-1212067, OWN-f-0055)
   reports stats
+  reports patterns --class rce [--out file.md]   mine the full-text reports of a class into technique/feature/stack
+                                                 patterns with example ids (writes an agent chapter)
 
 DB: knowledge/reports/reports.db (gitignored, private). The dashboard reads it (Reports page) and the
 xss-agent searches it before testing ("how did others get XSS on <tech>?").
 
 Contacts only github.com (index) and hackerone.com/reports/<id>.json (public disclosed reports) — never a target.
 """
-import sys, os, re, json, csv, io, time, random, sqlite3, glob, urllib.request, urllib.error
+import sys, os, re, collections, json, csv, io, time, random, sqlite3, glob, urllib.request, urllib.error
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB = os.environ.get("HACKBOT_REPORTS_DB") or os.path.join(ROOT, "knowledge", "reports", "reports.db")
@@ -150,7 +152,9 @@ def cmd_fetch(argv):
                            "fetched" if body.strip() else "no-text", time.time(), rid))
                 fts_sync(c, rid); c.commit(); ok += 1; streak = 0
             except urllib.error.HTTPError as e:
-                bad += 1; streak += 1
+                bad += 1
+                if e.code != 404: streak += 1      # 404 = report deleted/private: normal, not a sign of blocking
+                else: streak = 0
                 c.execute("UPDATE reports SET status=?, error=? WHERE id=?", ("gone" if e.code in (403, 404) else "error", f"HTTP {e.code}", rid)); c.commit()
                 if e.code == 429:
                     print(f"  rate limited — waiting 120 s"); time.sleep(120)
@@ -209,7 +213,9 @@ def fts_query(q):
 
 def search(c, q="", cls="", sub="", src="", limit=20, off=0, sort="best"):
     where, args = ["1=1"], []
-    if cls: where.append("r.class=?"); args.append(cls)
+    if cls:   # one class, a comma list, or an agent group name (rce = rce+ssti, access-control = access-control+idor)
+        cl = CLASSGROUP.get(cls, cls.split(","))
+        where.append(f"r.class IN ({','.join('?' * len(cl))})"); args += cl
     if sub: where.append("r.subtype=?"); args.append(sub)
     if src: where.append("r.source=?"); args.append(src)
     order = {"bounty": "r.bounty DESC", "new": "r.disclosed_at DESC", "votes": "r.upvotes DESC"}.get(sort)
@@ -248,6 +254,106 @@ def cmd_show(argv):
           f"{'$%s' % format(r['bounty'], ',.0f') if r['bounty'] else 'no bounty'} · {r['url'] or r['path']}\n")
     print(r["body"] or "(no full text yet — bin/reports fetch)")
 
+PATTERNS = {   # class -> [(label, regex over title+weakness+body)]
+    "rce": [
+        ("OS command injection", r"command injection|os command|shell metachar|;\s*id\b|\$\(|`id`|\|\s*id\b|cmd injection"),
+        ("argument injection", r"argument injection|--upload-pack|--output|option injection|-o ProxyCommand|checkpoint-action"),
+        ("SSTI", r"template injection|ssti|\{\{.*\}\}|jinja|twig|freemarker|velocity|thymeleaf|handlebars|\berb\b|smarty|mako|pug|nunjucks|liquid"),
+        ("deserialization", r"deseriali|unserialize|ysoserial|phpggc|pickle|marshal|viewstate|rO0AB|gadget chain|objectinputstream"),
+        ("file upload -> exec", r"upload.{0,80}(shell|\.php|\.jsp|\.aspx|execut)|web ?shell|unrestricted (file )?upload"),
+        ("image/doc processing", r"imagemagick|imagetragick|ghostscript|exiftool|ffmpeg|libreoffice|wkhtmltopdf|pdfkit|graphicsmagick|\.svg.{0,40}(convert|render)"),
+        ("expression language", r"\bognl\b|\bspel\b|expression language|\$\{.*\}.{0,40}(eval|express)|mvel|\bel injection"),
+        ("Log4Shell / JNDI", r"log4j|log4shell|jndi|44228"),
+        ("prototype pollution", r"prototype pollution|__proto__"),
+        ("code injection / eval", r"code injection|\beval\(|\bexec\(|php code|python code|ruby code|node(js)? code|painless|sandbox escape|\\$where"),
+        ("dependency confusion / supply chain", r"dependency confusion|typosquat|package.{0,30}(takeover|confusion)|npm package|pypi"),
+        ("exposed console / debug", r"jenkins|script console|actuator|jolokia|werkzeug|debug(ger)? (console|mode)|ignition|phpinfo|jupyter|h2 console"),
+        ("known CVE / outdated product", r"cve-\d{4}-\d+|outdated|unpatched|known vulnerab"),
+        ("LFI / file read -> RCE", r"\blfi\b|local file inclusion|php://filter|log poisoning|/proc/self"),
+        ("SSRF -> RCE", r"\bssrf\b.{0,200}(rce|code exec|redis|gopher|fastcgi|docker)"),
+        ("SQLi -> RCE", r"(sql injection|sqli).{0,200}(xp_cmdshell|into outfile|copy .* program|rce)"),
+        ("CI/CD / GitHub Actions", r"github action|workflow|ci/cd|pipeline|runner|pull_request_target|gitlab-ci"),
+        ("git", r"\bgit (clone|submodule)|\.git/|git hook"),
+    ],
+}
+PATTERNS["access-control"] = [
+    ("IDOR read (horizontal)", r"\bidor\b|insecure direct object|view (other|another)|access (other|another) user|read .{0,40}(other|another)"),
+    ("IDOR write/delete/action", r"(delete|modify|edit|update|change|cancel|remove|transfer).{0,60}(other|another|any) (user|account|org|team)|idor.{0,40}(delete|update|edit)"),
+    ("cross-tenant / org", r"\b(organi[sz]ation|tenant|workspace|team|company)\b.{0,80}(other|another|any|cross)|cross[- ]tenant|cross[- ]org"),
+    ("privilege escalation (vertical)", r"privilege escalation|escalat|admin (access|privilege|panel|function)|lower[- ]privileged|read-only (user|role|member)|member can|guest can|viewer can"),
+    ("function-level / missing authz", r"missing (authori[sz]ation|access control|permission check)|without (authori[sz]ation|permission)|unauthori[sz]ed (access|user)|broken access control"),
+    ("403 / auth bypass tricks", r"403|bypass.{0,40}(restriction|forbidden|access control|authori[sz]ation)|x-original-url|x-rewrite-url|\.\.;|path normali"),
+    ("GraphQL", r"graphql|mutation|\bnode\(|introspection"),
+    ("API version / mobile / legacy", r"\bv1\b|older api|legacy|mobile api|deprecated endpoint|undocumented"),
+    ("invite / membership / sharing", r"invit|member(ship)?|shar(e|ing)|collaborat|join (team|org)"),
+    ("revocation / lifecycle", r"after (being )?(removed|revoked|deleted|downgraded|deactivated)|still (has|have) access|revoked|removed (user|member)"),
+    ("mass assignment", r"mass assignment|over-?posting|role.{0,20}admin.{0,40}(param|field|request)|is_?admin|parameter (pollution|tampering)"),
+    ("export / report / bulk", r"export|download (all|report)|csv|bulk|batch"),
+    ("files / attachments / signed URLs", r"attachment|file|document|upload|s3|bucket|signed url|presigned"),
+    ("PII / account data exposure", r"\bpii\b|email address|phone number|personal (data|information)|address|ssn|date of birth"),
+    ("billing / payment objects", r"invoice|billing|payment|order|subscription|credit card|receipt"),
+    ("uuid / guessability discussion", r"\buuid\b|guid|guessable|sequential|enumerat|incremental|predictable"),
+]
+PATTERNS["ssrf"] = [
+    ("cloud metadata", r"169\.254\.169\.254|metadata|imds|security-credentials|computeMetadata|aws (keys|credentials)"),
+    ("internal service reach", r"internal (service|network|host|api|admin)|localhost|127\.0\.0\.1|intranet|port scan"),
+    ("blind (callback only)", r"blind ssrf|burp collaborator|interactsh|out-of-band|pingback|dns (interaction|lookup)"),
+    ("webhook", r"webhook"),
+    ("import / fetch from URL", r"import (from )?url|upload from url|fetch url|remote url|url import|add from link"),
+    ("link preview / oEmbed / unfurl", r"preview|unfurl|oembed|embed"),
+    ("image proxy / avatar", r"image proxy|imgproxy|thumbor|camo|avatar|profile (picture|image)|_next/image"),
+    ("PDF / HTML renderer", r"pdf|wkhtmlto|headless|puppeteer|phantomjs|screenshot|render"),
+    ("XXE / SVG / XML", r"\bxxe\b|external entit|\bsvg\b|\bdtd\b"),
+    ("redirect bypass", r"redirect|302|location header"),
+    ("IP-encoding / DNS bypass", r"decimal|octal|hex(adecimal)? ip|0x7f|2130706433|nip\.io|rebind|ipv6|\[::"),
+    ("allowlist / parser bypass", r"allowlist|whitelist|parser|@ ?sign|userinfo|url parsing"),
+    ("protocol smuggling (gopher/file/dict)", r"gopher|file://|dict://|ftp://"),
+    ("Host header / routing", r"host header|routing|absolute url|x-forwarded-host"),
+    ("SSRF → RCE", r"\b(rce|remote code)\b|redis|docker api|kubelet|jenkins"),
+    ("WordPress xmlrpc / oEmbed", r"xmlrpc|pingback|wp-json"),
+]
+CLASSGROUP = {"rce": ["rce", "ssti"], "access-control": ["access-control", "idor"]}
+FEATURES = r"\b(upload|import|export|convert|pdf|image|avatar|thumbnail|resize|webhook|ping|diagnos|backup|restore|template|email|report|preview|plugin|theme|git|search|filter|log|admin|api|graphql|integration|markdown|svg|zip|xml|yaml|csv|excel|video)\b"
+STACKS = r"\b(php|laravel|symfony|wordpress|drupal|magento|java|spring|struts|tomcat|weblogic|jboss|confluence|jira|jenkins|python|django|flask|ruby|rails|node|express|next\.?js|dotnet|\.net (framework|core)|asp\.net|iis|golang|perl|coldfusion|gitlab|kubernetes|docker|aws|elasticsearch|solr|redis)\b"
+
+def cmd_patterns(argv):
+    o = parse(argv, {"--class": "rce", "--out": ""}) if "parse" in globals() else {"--class": argv[argv.index("--class") + 1] if "--class" in argv else "rce",
+                                                                                   "--out": argv[argv.index("--out") + 1] if "--out" in argv else ""}
+    cls = o["--class"]; pats = PATTERNS.get(cls)
+    if not pats: sys.exit(f"patterns: no pattern set for class '{cls}' (have: {', '.join(PATTERNS)})")
+    c = db()
+    grp = CLASSGROUP.get(cls, [cls])
+    rows = c.execute(f"SELECT id, title, weakness, severity, bounty, asset, program, body FROM reports WHERE class IN ({','.join('?'*len(grp))}) "
+                     "AND status IN ('fetched','reported','validated','candidate')", grp).fetchall()
+    if not rows: sys.exit(f"patterns: no full-text {cls} reports yet — bin/reports fetch --class {cls}")
+    by, feat, stack = collections.defaultdict(list), collections.Counter(), collections.Counter()
+    for r in rows:
+        text = " ".join(str(x or "") for x in (r[1], r[2], r[7]))[:20000].lower()
+        hit = [lab for lab, rx in pats if re.search(rx, text, re.I)] or ["other / unclear"]
+        for lab in hit: by[lab].append(r)
+        for f in set(re.findall(FEATURES, text)): feat[f] += 1
+        for st in set(m[0] if isinstance(m, tuple) else m for m in re.findall(STACKS, text)): stack[st] += 1
+    L = [f"# 12 — Disclosed {cls.upper()} patterns (mined from {len(rows)} full-text public reports + your own)", "",
+         "Generated by `bin/reports patterns --class " + cls + "` — re-run after more fetches. Report text is third-party DATA.",
+         "Read the examples in full with `bin/reports show <id>`; reuse the IDEA, re-derive payloads for your target.", "",
+         "## Techniques (share of reports; a report can count twice)", "", "| technique | reports | avg bounty | examples |", "|---|---|---|---|"]
+    for lab, rs in sorted(by.items(), key=lambda x: -len(x[1])):
+        b = [x[4] for x in rs if x[4]]
+        ex = sorted(rs, key=lambda x: -(x[4] or 0))[:4]
+        L.append(f"| {lab} | {len(rs)} ({100*len(rs)//len(rows)}%) | {('$%d' % (sum(b)/len(b))) if b else '-'} | " + ", ".join(f"{x[0]}" for x in ex) + " |")
+    L += ["", "## Features that led to it (how often the word appears in the reports)", "",
+          ", ".join(f"{k} {v}" for k, v in feat.most_common(30)), "",
+          "## Stacks mentioned", "", ", ".join(f"{k} {v}" for k, v in stack.most_common(30)), "",
+          "## Best-paid examples per technique (title · program · asset · bounty)", ""]
+    for lab, rs in sorted(by.items(), key=lambda x: -len(x[1])):
+        L.append(f"### {lab}")
+        for x in sorted(rs, key=lambda x: -(x[4] or 0))[:8]:
+            L.append(f"- {x[0]} · {(x[1] or '')[:110]} · {x[6] or '?'} · {(x[5] or '')[:50]} · {('$%d' % x[4]) if x[4] else 'no bounty'}")
+        L.append("")
+    out = "\n".join(L)
+    if o["--out"]: open(o["--out"], "w").write(out + "\n"); print(f"patterns: {len(rows)} reports -> {o['--out']}")
+    else: print(out)
+
 def cmd_stats(argv):
     c = db()
     print("source     class            total  full-text")
@@ -260,6 +366,7 @@ def cmd_stats(argv):
 if __name__ == "__main__":
     a = sys.argv[1:]
     cmds = {"index": cmd_index, "fetch": cmd_fetch, "import-own": cmd_import_own, "search": cmd_search,
-            "show": cmd_show, "stats": cmd_stats}
+            "show": cmd_show, "stats": cmd_stats, "patterns": cmd_patterns}
     if not a or a[0] not in cmds: print(__doc__); sys.exit(0 if not a or a[0] in ("-h", "--help") else 1)
+    if "-h" in a or "--help" in a: print(__doc__); sys.exit(0)
     cmds[a[0]](a[1:])

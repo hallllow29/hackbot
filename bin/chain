@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""
+chain — the impact-agent's offline helper (program-agnostic). Never touches a target.
+
+  chain list [--program SLUG]          findings worth an impact pass, best first:
+       triage STRENGTHEN (impact missing) · KILL "no additional impact"/kill-list class · SUBMIT Low/Medium not yet
+       impact-checked · leads that only "need" something (an id, a session, a redirect…)
+  chain packet <F-id>                  everything for ONE impact pass → findings/impact/<F-id>/packet.md
+       the finding · what it GIVES an attacker and what it NEEDS · the program's limits (scope file `limits:` +
+       program memory rules/quirks) translated into allowed/forbidden proof rungs · every other finding/lead on the same
+       program whose gives/needs fit (chain partners, ranked) · matching recipes from the chain library (chapter 03) ·
+       recon facts that feed chains (OAuth/SSO endpoints, redirect params, upload/import/webhook endpoints, caches,
+       postMessage, GraphQL) · disclosed reports of similar chains
+  chain record <F-id> UPGRADED|NO-CHAIN|NEEDS-HUMAN --note "…" [--with F-x,F-y] [--severity S] [--cvss VEC]
+       writes impact=, impact_note, impact_with, impact_ts (+ proposed severity) to the KB. UPGRADED also clears the
+       triage verdict (old one kept in triage_prev) so the triager re-checks the new impact. Log: findings/impact/log.jsonl
+"""
+import os, re, sys, json, glob, time, importlib.util, importlib.machinery
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def mod(name, path):
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, path))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+kb = mod("hb_kb", os.path.join(ROOT, "bin", "kb"))
+tri = mod("hb_triage", os.path.join(ROOT, "bin", "triage"))
+OUT = os.path.join(ROOT, "findings", "impact")
+
+# ---- what a finding GIVES an attacker / what it NEEDS to matter (generic, every class) -------------------------------
+GIVES = [
+ ("open-redirect", r"open redirect|redirect_uri|returnurl|return_to|\bnext=|redirect param"),
+ ("js-on-origin", r"(?<!self[- ])\bxss\b|cross.site script|javascript execution|dom xss|html injection.*script"),
+ ("self-xss", r"self[- ]?xss"),
+ ("html-injection", r"html injection|markup injection|dangling markup"),
+ ("css-injection", r"css injection"),
+ ("csrf", r"\bcsrf\b|cross.site request forgery"),
+ ("login-csrf", r"login csrf|session fixation|force(d)? login"),
+ ("cors-read", r"\bcors\b|access-control-allow-origin|acao"),
+ ("postmessage", r"postmessage|message handler|origin check"),
+ ("cspt", r"client.side path traversal|\bcspt\b|path traversal in (fetch|client)"),
+ ("id-leak", r"(leak|disclos|expos|enumerat|list|wayback|archive|cache)\w*.{0,60}\b(id|ids|uuid|guid|order|user ?id|account|number|email|saleid)\b|sequential|incremental id"),
+ ("token-leak", r"(leak|disclos|expos|referer|log|url|cache)\w*.{0,60}(token|session|jwt|api key|secret|code|bearer|credential)|bearer token"),
+ ("pii-leak", r"\bpii\b|personal data|email address|phone|address|customer data|other (users|customers|visitors)"),
+ ("server-fetch", r"\bssrf\b|server.side request|fetches (a |the )?url|webhook|url preview|pdf render|import from url"),
+ ("internal-reach", r"internal (host|network|service|api|admin)|metadata|169\.254|localhost|intranet"),
+ ("file-read", r"\blfi\b|local file|path traversal|arbitrary file read|xxe"),
+ ("file-write", r"file upload|arbitrary file write|upload.*(svg|html|xml)|unrestricted upload"),
+ ("code-exec", r"\brce\b|remote code|command injection|ssti|template injection|deserial"),
+ ("authz-bypass", r"\bidor\b|\bbola\b|access control|authori[sz]ation|missing (auth|session|ownership)|privilege|mass assign|act-as|tenant"),
+ ("unauth-api", r"no auth|unauthenticated|without auth|anonymous|exposed (api|endpoint)|pre-auth"),
+ ("cache-control", r"cache poison|cache decept|web cache|isr|cdn cache|cached .*serve|x-cache"),
+ ("subdomain-control", r"subdomain takeover|dangling|takeover candidate"),
+ ("account-create", r"self.?registration|signup|sign.up|open registration"),
+ ("email-control", r"email (change|verification)|unverified email|email takeover"),
+ ("oauth-flow", r"\boauth\b|\boidc\b|\bsso\b|authorization code|pkce|state param|id_token"),
+ ("clickjack", r"clickjack|x-frame-options|frame-ancestors"),
+ ("graphql", r"graphql|introspection"),
+ ("secret", r"api key|hardcoded|secret|credential|password in"),
+ ("dos-surface", r"denial of service|\bdos\b|resource exhaustion|redos"),
+]
+NEEDS = [
+ ("victim-id", r"\buuid\b|\bguid\b|unguessable|random id|needs? (the )?(victim'?s? )?id|non.sequential"),
+ ("victim-session", r"self[- ]?xss|own (session|account) only|only affects the attacker"),
+ ("victim-interaction", r"user interaction|victim (must|has to) (click|visit|open)|requires? a click|reflected"),
+ ("same-origin", r"\bcsrf token\b|samesite|same.origin|needs? (to be )?on (the )?origin"),
+ ("trusted-origin", r"cors.*(whitelist|allowlist|trusted|subdomain)|origin (allow|white)list|wildcard subdomain"),
+ ("redirect-hop", r"redirect_uri (whitelist|allowlist|validated)|allowed redirect|only (same|own) domain"),
+ ("internal-impact", r"dns.only|callback only|external.only|blind ssrf|no response"),
+ ("credentials", r"needs? (an? )?(account|login|credentials)|authenticated only|behind login|shared.credential gate"),
+ ("impact", r"no (additional|demonstrated|security) impact|impact (missing|not shown|unclear)|best practice|informational|show (more )?impact|strengthen"),
+]
+
+# ---- chain library (chapter 03 explains each; this is the matcher) ----------------------------------------------------
+RECIPES = [
+ (("open-redirect", "oauth-flow"), "Open redirect → OAuth/OIDC code or token theft (redirect_uri hop)", "authz code/token lands on an attacker URL from YOUR victim account; stop before using it on a real account"),
+ (("js-on-origin", "csrf"), "XSS → bypass CSRF tokens / SameSite (same-origin actions)", "victim-account action performed from the XSS, on your own accounts"),
+ (("js-on-origin", "token-leak"), "XSS → read token/session material from the page, storage or API", "show the token is readable (redacted), don't replay it on others"),
+ (("js-on-origin",), "XSS → impact on the origin (read /api/me, act as the user, persistent foothold)", "read your own victim account's data or perform an action as it"),
+ (("self-xss", "login-csrf"), "Self-XSS + login CSRF / session fixation → XSS in the victim's browser", "victim logs into attacker account → payload runs → (optionally) cross-session read via same-origin windows"),
+ (("self-xss", "csrf"), "Self-XSS + CSRF on the field → stored XSS planted in the victim's account", "CSRF writes the payload into YOUR victim account"),
+ (("self-xss", "cache-control"), "Self-XSS + cache poisoning/deception → served to others", "poison only a cache key you control (cache buster); never the real page"),
+ (("html-injection",), "HTML injection → dangling markup / form hijack / credential-less data exfil", "exfil a CSRF token or own data to your collaborator"),
+ (("cors-read", "js-on-origin"), "XSS on a trusted origin/subdomain → abuse CORS allowlist to read the API", "cross-origin read of your victim account's data"),
+ (("cors-read", "subdomain-control"), "Subdomain takeover → trusted origin for CORS / cookies / CSP / OAuth", "claim only if the program allows takeover PoCs; else describe"),
+ (("subdomain-control", "oauth-flow"), "Subdomain takeover → allowed redirect_uri → OAuth token theft", "describe unless takeover PoC allowed"),
+ (("postmessage", "js-on-origin"), "postMessage handler without origin check → DOM XSS / data theft from any site", "PoC page that sends the message to your victim account"),
+ (("postmessage",), "postMessage without origin check → what does the handler do (navigate, set props, store, eval)?", "prove the sink with a harmless value"),
+ (("cspt", "csrf"), "Client-side path traversal → request to a sensitive endpoint with the user's credentials (CSPT2CSRF)", "own victim account"),
+ (("cspt", "file-write"), "CSPT → fetch attacker-uploaded JSON/HTML → XSS", "own uploads only"),
+ (("id-leak", "authz-bypass"), "ID leak / enumeration + object access without ownership → real IDOR", "use ids of YOUR second account; show where real ids leak, don't use them"),
+ (("token-leak", "authz-bypass"), "Leaked bearer value (token/id) + endpoint that trusts it → read/act on others' objects", "own objects only; describe the leak source"),
+ (("cache-control", "id-leak"), "Cache serves per-user data/URLs → harvest ids/tokens of others", "show with your own two sessions; never record real users' values"),
+ (("cache-control", "js-on-origin"), "Cache poisoning → stored XSS for every visitor", "cache-buster key only"),
+ (("server-fetch", "internal-reach"), "SSRF → internal admin/API/metadata root", "metadata ROOT listing max, never credential paths"),
+ (("server-fetch", "open-redirect"), "SSRF with allowlist + open redirect on an allowed host → reach anything", "redirect hop to your collaborator, then an internal root"),
+ (("server-fetch",), "Blind/DNS-only SSRF → show internal reach (timing/status oracle, internal hostnames from recon)", "oracle on a known internal name, no data pulled"),
+ (("file-write", "js-on-origin"), "Upload (SVG/HTML/XML) served same-origin → stored XSS", "your own upload, deleted after"),
+ (("file-write", "code-exec"), "Upload → processing (ImageMagick/ExifTool/office/zip) → code execution", "canary/OOB only, rce-agent checkpoints"),
+ (("file-read", "secret"), "File read → config/secrets → further access", "read a harmless file (/etc/hostname, app version); describe the rest"),
+ (("unauth-api",), "Unauthenticated API → what does it expose or change? (enumerate methods, mutations, other tenants)", "read-only first; writes only on your own objects"),
+ (("authz-bypass", "account-create"), "Self-registration gives a foothold → authz bugs reachable by anyone (PR:N)", "register with the program's allowed test domain"),
+ (("authz-bypass", "graphql"), "GraphQL node/ID queries + missing object checks → cross-user read", "your two accounts"),
+ (("email-control", "oauth-flow"), "Unverified email + SSO account linking → pre-account takeover", "only if the program allows ATO-class PoCs; else describe on your own accounts"),
+ (("clickjack", "csrf"), "Clickjacking on a sensitive one-click action (only if the action matters)", "own account"),
+ (("secret",), "Exposed key/secret → what scope does it really have? (read-only call that proves scope)", "one harmless authenticated call, never data pulls"),
+]
+SEARCH = {"open-redirect": "open redirect oauth", "js-on-origin": "xss account takeover", "self-xss": "self xss login csrf", "csrf": "csrf",
+          "cors-read": "cors", "postmessage": "postmessage", "cspt": "path traversal csrf", "id-leak": "idor uuid leak", "token-leak": "token leak",
+          "server-fetch": "ssrf internal", "internal-reach": "ssrf metadata", "file-write": "upload xss", "cache-control": "cache poisoning",
+          "subdomain-control": "subdomain takeover oauth", "oauth-flow": "oauth redirect_uri", "authz-bypass": "idor", "unauth-api": "unauthenticated api",
+          "victim-id": "idor uuid", "victim-session": "self xss", "graphql": "graphql idor", "secret": "api key exposed"}
+LIMIT_RUNG = {
+ "no_account_takeover": "NO account takeover proof: stop at 'token/code/session reachable by attacker' — show it on your own two accounts, describe the takeover",
+ "no_dos": "NO DoS: no load, no resource exhaustion; a single harmless request that proves the bug class at most",
+ "destructive_actions": "destructive/irreversible writes: {v} — only create-and-undo on your own objects",
+ "max_rps": "rate: ≤ {v} req/s",
+ "no_automated_scanning": "automated scanning {v}",
+ "stop_on_500": "a 500 ends the endpoint: no retries or variations after one (program is alerted on 500s)",
+ "test_email_domain": "accounts: register only with @{v}",
+}
+
+def tags(text, table):
+    t = (text or "").lower(); return [n for n, rx in table if re.search(rx, t)]
+def blob(k): return " ".join(str(k.get(x) or "") for x in ("title", "class", "evidence", "notes", "triage_note"))
+def head(k): return " ".join(str(k.get(x) or "") for x in ("title", "class", "triage_title"))   # what it IS (gives) — not every word of the evidence
+def host(t): return tri.host(t)
+def apex(h): return ".".join(h.split(".")[-2:]) if h else ""
+def prog(k): return tri.program_for(host(k.get("target")))[0]
+
+def rank_targets(rows, want=None):
+    out = []
+    for k in rows:
+        if k.get("status") in ("rejected", "duplicate", "reported") and k.get("triage") != "KILL": continue
+        if want and prog(k) != want: continue
+        if k.get("impact") in ("UPGRADED", "NO-CHAIN") or k.get("report"): continue   # done, or already written up as a chain
+        n, sev, tnote = tags(blob(k), NEEDS), (k.get("triage_severity") or k.get("severity") or "").lower(), (k.get("triage_note") or "").lower()
+        why, score = [], 0
+        if k.get("gate") == "PASS" and k.get("gate_route") == "impact" and not k.get("triage"): score += 6; why.append("quick check PASS → impact first")
+        if k.get("triage") == "STRENGTHEN": score += 5; why.append("triage STRENGTHEN")
+        if k.get("triage") == "KILL" and re.search(r"impact|kill.list|core ineligible|best practice|informational", tnote): score += 4; why.append("KILLed for missing impact")
+        if k.get("triage") == "SUBMIT" and sev in ("low", "medium", "p4", "p3"): score += 3; why.append(f"SUBMIT at {sev}")
+        if k.get("status") == "lead" and n: score += 2; why.append("lead that needs: " + ", ".join(n))
+        if "impact" in n: score += 1
+        if score: out.append((score, k, why))
+    return sorted(out, key=lambda x: (-x[0], x[1].get("id")))
+
+def listing(a):
+    rows = kb.load(); want = a[a.index("--program") + 1] if "--program" in a else None
+    r = rank_targets(rows, want)
+    for s, k, why in r:
+        print(f"{k['id']}  {s:>2}  {prog(k):<14} {(k.get('triage') or k.get('status') or ''):<10} {'; '.join(why)[:60]:<60} {(k.get('title') or '')[:70]}")
+    print(f"[chain] {len(r)} finding(s) worth an impact pass", file=sys.stderr)
+
+def program_limits(slug, sc):
+    lim = sc.get("limits") or {}; L = []
+    for key, txt in LIMIT_RUNG.items():
+        if key in lim and lim[key] not in (False, None, ""):
+            L.append("- " + txt.format(v=lim[key]))
+    mf = os.path.join(ROOT, "knowledge", f"{slug}.md")
+    rules = ""
+    if slug and os.path.exists(mf):
+        secs, cur = {}, None
+        for l in open(mf, errors="replace"):
+            if l.startswith("## "): cur = l[3:].strip().lower(); secs[cur] = []
+            elif cur: secs[cur].append(l.rstrip())
+        rules = "\n".join(x for kk, v in secs.items() if re.search(r"rule|quirk|scope|policy|exclu", kk) for x in v if x.strip())[:2500]
+    return L, rules
+
+# chains through these only work on the SAME origin (browser same-origin policy / same cache key)…
+ORIGIN_BOUND = {"js-on-origin", "self-xss", "html-injection", "css-injection", "csrf", "login-csrf", "postmessage", "cspt", "cache-control", "clickjack", "file-write"}
+# …unless the other link is one that crosses origins by design (trusted-origin lists, redirect_uri, cookies on the parent domain)
+CROSS_ORIGIN = {"cors-read", "subdomain-control", "oauth-flow", "open-redirect"}
+RF_TAG = {"OAuth/OIDC/SSO": "oauth-flow", "redirect params": "open-redirect", "upload/import/webhook": "file-write", "postMessage": "postmessage",
+          "GraphQL": "graphql", "cache headers": "cache-control"}
+def recon_facts(h):
+    """Chain-feeding facts from this apex's recon files (offline greps)."""
+    a = apex(h); d = os.path.join(ROOT, "findings", "recon", a); F = {}
+    if not os.path.isdir(d): return F
+    pats = {"OAuth/OIDC/SSO": r"/(oauth2?|authorize|openid-configuration|oidc|saml|sso|connect/authorize)\b",
+            "redirect params": r"[?&](redirect(_uri|_url)?|return(_?url|To)?|next|continue|callback|goto|dest)=",
+            "upload/import/webhook": r"/(upload|import|webhook|attachments?|avatar|files?)(/|\b)",
+            "postMessage": r"postMessage|addEventListener\(.message",
+            "GraphQL": r"/graphql\b", "cache headers": r"x-cache|cf-cache-status|x-nextjs-cache|age: \d"}
+    files = [f for f in glob.glob(os.path.join(d, "*")) if os.path.isfile(f) and os.path.getsize(f) < 60_000_000
+             and re.search(r"(urls|endpoints|js|params|live|auth|deep)", os.path.basename(f))]
+    for name, rx in pats.items():
+        hits, seen = [], set()
+        for f in files:
+            try:
+                for line in open(f, errors="replace"):
+                    if (h not in line and a not in line) or not re.search(rx, line, re.I): continue
+                    urls = [u for u in re.findall(r"https?://[^\s\"'<>\\,]+", line) if re.search(rx, u, re.I) and a in u]
+                    for u in urls or ([line.strip()[:140]] if len(line) < 300 and not line.lstrip().startswith("{") else []):
+                        key = re.sub(r"(client_id|state|nonce|code_challenge)=[^&]*", r"\1=…", u.split("#")[0])[:140]
+                        if key not in seen: seen.add(key); hits.append(u[:160])
+                    if len(hits) >= 6: break
+            except OSError: continue
+            if len(hits) >= 6: break
+        if hits: F[name] = hits
+    return F
+
+def packet(fid):
+    rows = kb.load(); k = next((r for r in rows if r.get("id") == fid), None)
+    if not k: sys.exit(f"chain: no KB entry {fid}")
+    h = host(k.get("target")); slug, sc, inscope = tri.program_for(h)
+    g, n = tags(head(k), GIVES), tags(blob(k), NEEDS)
+    lims, rules = program_limits(slug, sc)
+    partners = []
+    for r in rows:
+        if r.get("id") == fid or (slug and prog(r) != slug) or (not slug and apex(host(r.get("target"))) != apex(h)): continue
+        rg, rn = tags(head(r), GIVES), tags(blob(r), NEEDS)
+        fit = [f"{r['id']} gives {x}" for x in rg for (need, rx) in NEEDS if need in n and x in ("id-leak", "token-leak") and need == "victim-id"]
+        same = apex(host(r.get("target"))) == apex(h); samehost = host(r.get("target")) == h
+        recs = [name for req, name, _ in RECIPES if len(req) > 1 and set(req) <= set(g) | set(rg) and not set(req) <= set(g) and not set(req) <= set(rg)
+                and (samehost or (same and set(req) & CROSS_ORIGIN) or not set(req) & ORIGIN_BOUND)]
+        if fit or recs:
+            partners.append((len(recs) * 3 + len(fit) * 3 + samehost * 2 + same, r, rg, recs, fit))
+    partners.sort(key=lambda x: -x[0])
+    own_recs = [(name, proof) for req, name, proof in RECIPES if set(req) <= set(g)]
+    half = [(name, [x for x in req if x not in g]) for req, name, proof in RECIPES if len(req) > 1 and set(req) & set(g) and not set(req) <= set(g)]
+    rf = recon_facts(h)
+    have = {t for _, _, rg, _, _ in partners for t in rg} | {RF_TAG[x] for x in rf if x in RF_TAG}
+    half = sorted(half, key=lambda x: -sum(m in have for m in x[1]))
+    half = [(nm, [m + (" ✓ available (partner/recon)" if m in have else "") for m in miss]) for nm, miss in half][:6]
+    L = [f"# Impact packet — {fid}", "", f"_generated {time.strftime('%F %T')} — offline. Think first (chapter 02), then prove the smallest rung the program allows._", "",
+         "## The finding", f"- **title:** {k.get('title')}", f"- **class:** {k.get('class')} · **target:** {k.get('target')} · **url:** {k.get('url')}",
+         f"- **status:** {k.get('status')} · **triage:** {k.get('triage') or 'untriaged'} — {k.get('triage_note') or ''}",
+         f"- **severity now:** {k.get('triage_severity') or k.get('severity') or '?'} · {k.get('triage_cvss') or k.get('cvss') or ''}",
+         "", "```", (k.get("evidence") or "")[:2500], "```", "", "```", (k.get("notes") or "")[:1500], "```", "",
+         "## Gives / needs (heuristic — correct it yourself)", f"- **gives an attacker:** {', '.join(g) or '(nothing recognised — read the evidence)'}",
+         f"- **needs to matter:** {', '.join(n) or '(nothing recognised)'}", "",
+         "## Program limits → allowed proof rungs", f"- program: **{slug or '?'}** — {sc.get('program', '')} · in scope: {'yes' if inscope else 'NO/unknown — stop'}",
+         *(lims or ["- no machine-readable limits in the scope file — read the policy rules below / ask the human before any escalation"]),
+         "", "### Program memory: rules / quirks / scope", "```", rules or "(none)", "```", "",
+         "## Recipes this finding completes on its own", *([f"- **{nm}** — proof: {pf}" for nm, pf in own_recs] or ["- none"]), "",
+         "## Half-recipes — what's missing to complete a chain (look for it: KB, recon, then a targeted test)",
+         *([f"- **{nm}** — missing: {', '.join(miss)}" for nm, miss in half] or ["- none"]), "",
+         "## Chain partners on this program (ranked)",
+         *([f"- {r['id']} [{r.get('status')}{'/' + r['triage'] if r.get('triage') else ''}] {host(r.get('target'))} — gives {', '.join(rg) or '?'}"
+            + (f" → **{'; '.join(recs)}**" if recs else "") + (f" ({'; '.join(fit)})" if fit else "") + f"\n  {(r.get('title') or '')[:120]}"
+            for _, r, rg, recs, fit in partners[:12]] or ["- none found by the matcher — read `bin/kb list` for this program yourself"]), "",
+         "## Recon facts that feed chains (same apex)",
+         *([f"### {nm}\n" + "\n".join(f"- `{x}`" for x in v) for nm, v in rf.items()] or ["- no recon files for this apex"]), "",
+         "## Disclosed chains to read (`bin/reports search \"<a> <b>\"`, then `bin/reports show <id>`)",
+         *([f"- `bin/reports search \"{q}\"`" for q in dict.fromkeys(SEARCH.get(x, x.replace("-", " ")) for x in (g + [m for _, mm in half for m in mm])[:6])] or ["- `bin/reports search \"chain\"`"]), "",
+         "## Record", f"`bin/chain record {fid} UPGRADED|NO-CHAIN|NEEDS-HUMAN --note \"…\" [--with F-x] [--severity …] [--cvss …]`"]
+    d = os.path.join(OUT, fid); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "packet.md"), "w").write("\n".join(L) + "\n")
+    print("\n".join(L)); print(f"\n[chain] packet -> findings/impact/{fid}/packet.md", file=sys.stderr)
+
+def record(fid, res, a):
+    res = res.upper()
+    if res not in ("UPGRADED", "NO-CHAIN", "NEEDS-HUMAN"): sys.exit("chain: result must be UPGRADED, NO-CHAIN or NEEDS-HUMAN")
+    opt = lambda x: a[a.index(x) + 1] if x in a and a.index(x) + 1 < len(a) else None
+    note = opt("--note")
+    if not note: sys.exit("chain: --note is required (the chain in one line, or why there is none)")
+    rows = kb.load(); k = next((r for r in rows if r.get("id") == fid), None)
+    if not k: sys.exit(f"chain: no KB entry {fid}")
+    k.update({"impact": res, "impact_note": note, "impact_ts": time.strftime("%FT%T")})
+    if opt("--with"): k["impact_with"] = opt("--with")
+    if opt("--severity"): k["impact_severity"] = opt("--severity")
+    if opt("--cvss"):
+        k["impact_cvss"] = opt("--cvss"); sc = kb.cvss_score(opt("--cvss"))
+        if sc is not None: k["impact_score"] = sc; k.setdefault("impact_severity", kb.severity(sc))
+    if res == "UPGRADED" and k.get("triage"):
+        k["triage_prev"] = f"{k['triage']} ({k.get('triage_ts', '')}): {k.get('triage_note', '')}"[:600]
+        for x in ("triage", "triage_note", "triage_ts"): k.pop(x, None)
+    kb.save(rows)
+    os.makedirs(OUT, exist_ok=True)
+    with open(os.path.join(OUT, "log.jsonl"), "a") as f:
+        f.write(json.dumps({"t": k["impact_ts"], "id": fid, "result": res, "note": note, "with": k.get("impact_with", ""), "severity": k.get("impact_severity", "")}) + "\n")
+    print(f"[chain] {fid} → {res}: {note}" + ("  (triage cleared → triager re-checks)" if res == "UPGRADED" else ""))
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    if a[0] == "list": return listing(a[1:])
+    if a[0] == "packet" and len(a) > 1: return packet(a[1])
+    if a[0] == "record" and len(a) > 2: return record(a[1], a[2], a[3:])
+    print(__doc__)
+
+if __name__ == "__main__": main(sys.argv[1:])

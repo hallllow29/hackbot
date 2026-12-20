@@ -41,3 +41,6 @@ accounts.json
 
 # browser login profile written by bin/accounts browser (cookies) — never commit
 .playwright-state/
+findings/oob/
+# rce-agent research corpus: fetched by bin/rce-corpus, never commit
+.claude/agent-data/rce-agent/corpus/

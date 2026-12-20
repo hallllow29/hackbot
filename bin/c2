@@ -22,7 +22,7 @@ Data lives in findings/c2/ (gitignored: it is private program data). The server 
 rejects non-localhost Host headers (DNS rebinding) and needs a token for every write (CSRF).
 All target-controlled strings (titles, headers) are escaped in the UI and the page runs under a CSP.
 """
-import signal, subprocess, fnmatch, base64, hashlib, http.server, json, os, re, secrets, sqlite3, sys, time, threading
+import glob, signal, subprocess, fnmatch, base64, hashlib, http.server, json, os, re, secrets, sqlite3, sys, time, threading
 import urllib.error, urllib.parse, urllib.request, webbrowser
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -347,7 +347,8 @@ def build_payload(apex):
         h["ports"] = ports.get(h["host"], [])
         s = shots.get(h["url"]) or shots.get(h["url"].rstrip("/")) or shots.get(h["url"] + "/")
         if s:
-            h["shot"] = f"recon/{apex}/shots/{os.path.basename(s['shot'])}"
+            rel = s["shot"].split("shots/", 1)[1] if "shots/" in s["shot"] else os.path.basename(s["shot"])   # <host>/<file> or legacy flat
+            h["shot"] = f"recon/{apex}/shots/{rel}"
             if s.get("title") and not h["title"] and not s.get("redirect_blocked"): h["title"] = s["title"][:300]
             h["login"] = bool(s.get("login")); h["forms"] = s.get("forms") or 0
             if s.get("redirect_blocked"): h["redirect_blocked"] = s["redirect_blocked"]
@@ -387,6 +388,8 @@ def build_payload(apex):
             "profiles": "\n".join(lines(P("profiles.md"), 1500)), "deep": "\n".join(lines(P("deep.md"), 800)), "intel": "\n".join(lines(P("intel.md"), 800)),
             "auth": "\n".join(lines(P("auth.md"), 800)), "xss_targets": "\n".join(lines(P("xss.targets.md"), 1200)),
             "rce_targets": "\n".join(lines(P("rce.targets.md"), 1200)),
+            "authz_targets": "\n".join(lines(P("authz.targets.md"), 1200)),
+            "ssrf_targets": "\n".join(lines(P("ssrf.targets.md"), 1200)),
             "quality": _recon_quality(apex),
             "js_src": {k: lines(P(f"js.src.{k}.txt"), 1500) for k in ("endpoints", "routes", "env", "hosts", "notes", "authz")},
             "cloud_refs": lines(P("cloud.refs.txt"), 500), "sourcemaps": jl(P("sourcemaps.jsonl"), 500), "summary": "\n".join(lines(P("summary.md"), 400))}
@@ -713,6 +716,13 @@ def q_activity_detail(i):
 
 # ------------------------------------------------------------------ findings (KB + files under findings/)
 FIND_DIRS = ("candidates", "validated", "reports", "evidence", "handoff")
+PROOF_IMG = (".png", ".jpg", ".jpeg")
+def proof_image(rel):
+    """a finding's proof screenshot: findings/<class>/F-nnnn/…/<img> (never recon, never outside findings/)"""
+    rel = urllib.parse.unquote(rel).lstrip("/")
+    if not re.match(r"findings/[a-z0-9_-]+/F-\d+/", rel) or not rel.lower().endswith(PROOF_IMG): return None
+    f = os.path.realpath(os.path.join(HERE, rel))
+    return f if f.startswith(os.path.realpath(os.path.join(HERE, "findings")) + os.sep) and os.path.isfile(f) else None
 
 
 def load_kb():
@@ -744,8 +754,9 @@ def q_reports(qs):
         cls, sub, src = g("class"), g("type"), g("src")
         total, rows = mod.search(c, g("q"), cls if cls != "all" else "", sub, src if src in ("own", "hackerone") else "",
                                  min(100, int(g("limit", "50") or 50)), max(0, int(g("off", "0") or 0)), g("sort", "best"))
-        counts = {r[0] or "": r[1] for r in c.execute("SELECT subtype, COUNT(*) FROM reports WHERE class=? GROUP BY 1", (cls or "xss",))} if cls != "all" else {}
-        full = c.execute("SELECT COUNT(*) FROM reports WHERE class=? AND status='fetched'", (cls or "xss",)).fetchone()[0] if cls != "all" else None
+        grp = mod.CLASSGROUP.get(cls or "xss", [cls or "xss"]); ph = ",".join("?" * len(grp))
+        counts = {r[0] or "": r[1] for r in c.execute(f"SELECT subtype, COUNT(*) FROM reports WHERE class IN ({ph}) GROUP BY 1", grp)} if cls != "all" else {}
+        full = c.execute(f"SELECT COUNT(*) FROM reports WHERE class IN ({ph}) AND status='fetched'", grp).fetchone()[0] if cls != "all" else None
         own = c.execute("SELECT COUNT(*) FROM reports WHERE source='own'").fetchone()[0]
         return {"total": total, "rows": rows, "types": counts, "full": full, "own": own}
     finally:
@@ -769,6 +780,9 @@ def q_findings():
         k["c2_program"] = program_of_finding(k) or next((p for a, p in apexes if t == a or t.endswith("." + a)), "")
         ev = k.get("evidence") or ""
         k["evidence_ok"] = bool(ev) and os.path.isfile(os.path.join(HERE, ev)) and ev.startswith("findings/")
+        fid = str(k.get("id") or "")
+        k["shots"] = sorted(os.path.relpath(f, HERE) for f in glob.glob(os.path.join(HERE, "findings", "*", fid, "**", "*"), recursive=True)
+                            if re.fullmatch(r"F-\d+", fid) and f.lower().endswith(PROOF_IMG) and "/recon/" not in f)[:24]
     files = []
     for d in FIND_DIRS:
         root = os.path.join(HERE, "findings", d)
@@ -794,6 +808,103 @@ def read_finding_file(rel):
     raw = open(f, "rb").read(1_500_000)
     if b"\x00" in raw[:4096]: return "(binary file, %d bytes — open it locally)" % os.path.getsize(f)
     return raw.decode("utf-8", "replace")
+
+
+# ------------------------------------------------------------------ your submission reports (findings/reports, reporter-agent)
+MYREP = os.path.join(HERE, "findings", "reports")
+MYREP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}(?:/report\.md)?")
+
+
+def myrep_path(rel, must_exist=True):
+    rel = (rel or "").strip("/")
+    if not MYREP_RE.fullmatch(rel) or not rel.endswith(".md") or ".." in rel or rel.endswith("packet.md"): return None
+    f = os.path.realpath(os.path.join(MYREP, rel))
+    if not f.startswith(os.path.realpath(MYREP) + os.sep): return None
+    return f if (os.path.isfile(f) or not must_exist) else None
+
+
+def _writeup():
+    import importlib.util, importlib.machinery
+    spec = importlib.util.spec_from_loader("hb_writeup", importlib.machinery.SourceFileLoader("hb_writeup", os.path.join(HERE, "bin", "writeup")))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+def myrep_lint(text, f):
+    try:
+        B, W = _writeup().lint_check(text, os.path.dirname(f)); return {"blockers": B, "warnings": W}
+    except Exception as e: return {"blockers": [], "warnings": [f"lint unavailable: {type(e).__name__}: {e}"]}
+
+
+def _kb_by_report():
+    out = {}
+    try:
+        for line in open(os.path.join(HERE, "findings", "kb.jsonl"), errors="replace"):
+            try: k = json.loads(line)
+            except ValueError: continue
+            if k.get("report"):
+                out.setdefault(os.path.relpath(os.path.join(HERE, k["report"]), MYREP), []).append(
+                    {"id": k.get("id"), "status": k.get("status"), "severity": k.get("triage_severity") or k.get("severity") or "",
+                     "triage": k.get("triage") or "", "target": k.get("target") or ""})
+    except OSError: pass
+    return out
+
+
+def q_myreports():
+    rows, kbm = [], _kb_by_report()
+    if not os.path.isdir(MYREP): return {"rows": []}
+    for n in sorted(os.listdir(MYREP)):
+        d = os.path.join(MYREP, n)
+        rel = f"{n}/report.md" if os.path.isdir(d) else n
+        f = myrep_path(rel)
+        if not f: continue
+        title = ""
+        for line in open(f, errors="replace"):
+            if line.startswith("# "): title = line[2:].strip()[:200]; break
+        base = os.path.dirname(f)
+        rows.append({"path": rel, "title": title or n, "mtime": os.path.getmtime(f), "size": os.path.getsize(f), "kb": kbm.get(rel, []),
+                     "repro": os.path.isdir(d) and os.path.isfile(os.path.join(base, "repro.sh")),
+                     "imgs": len(glob.glob(os.path.join(base, "img", "*"))) if os.path.isdir(d) else 0})
+    rows.sort(key=lambda r: -r["mtime"])
+    return {"rows": rows}
+
+
+def q_myreport(rel):
+    f = myrep_path(rel)
+    if not f: return None
+    text = open(f, encoding="utf-8", errors="replace").read()
+    base, extra = os.path.dirname(f), {}
+    if rel.endswith("/report.md"):
+        rp = os.path.join(base, "repro.sh")
+        if os.path.isfile(rp): extra["repro"] = open(rp, errors="replace").read(200_000)
+        extra["imgs"] = sorted(os.path.relpath(x, base) for x in glob.glob(os.path.join(base, "img", "*"))
+                               if x.lower().endswith((".png", ".jpg", ".jpeg", ".gif")))
+        extra["history"] = len(glob.glob(os.path.join(base, ".history", "*.md")))
+    return {"path": rel, "text": text, "mtime": os.path.getmtime(f), "lint": myrep_lint(text, f), "kb": _kb_by_report().get(rel, []), **extra}
+
+
+def op_report_save(o):
+    rel, text = o.get("path", ""), o.get("text")
+    f = myrep_path(rel)
+    if not f or not isinstance(text, str): return {"error": "bad report path"}
+    if len(text.encode()) > 2_000_000: return {"error": "report too big (2 MB max)"}
+    cur = os.path.getmtime(f)
+    if o.get("mtime") and abs(float(o["mtime"]) - cur) > 0.001 and not o.get("force"):
+        return {"error": "changed", "msg": "The file changed on disk since you opened it (an agent may have edited it)."}
+    base = os.path.dirname(f); hist = os.path.join(base, ".history") if rel.endswith("/report.md") else os.path.join(MYREP, ".history")
+    os.makedirs(hist, exist_ok=True)
+    stem = os.path.basename(f)[:-3] if not rel.endswith("/report.md") else "report"
+    old = open(f, encoding="utf-8", errors="replace").read()
+    if old != text:
+        open(os.path.join(hist, f"{stem}-{time.strftime('%Y%m%d-%H%M%S')}.md"), "w", encoding="utf-8").write(old)
+        tmp = f + ".tmp"; open(tmp, "w", encoding="utf-8").write(text); os.replace(tmp, f)
+    return {"ok": True, "mtime": os.path.getmtime(f), "lint": myrep_lint(text, f), "saved": old != text}
+
+
+def myrep_image(rel):
+    m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]{0,119})/img/([A-Za-z0-9][A-Za-z0-9._-]{0,150}\.(?:png|jpe?g|gif))", rel or "", re.I)
+    if not m: return None
+    f = os.path.realpath(os.path.join(MYREP, m.group(1), "img", m.group(2)))
+    return f if f.startswith(os.path.realpath(MYREP) + os.sep) and os.path.isfile(f) else None
 
 
 AGENTS_DIR = os.path.join(HERE, ".claude", "agents")
@@ -859,7 +970,7 @@ def q_roster():
         defs.append({"name": name, "description": meta.get("description", ""), "model": meta.get("model", "inherit"),
                      "tools": _tools_pretty(meta.get("tools", "")), "skills": used_skills, "bin": used_bins,
                      "library": lib, "sections": heads, "file": f".claude/agents/{f}"})
-    ORDER = ["harness", "recon-agent", "xss-agent"]
+    ORDER = ["harness", "recon-agent", "xss-agent", "rce-agent", "access-control-agent", "ssrf-agent", "triager-agent", "impact-agent", "reporter-agent"]
     defs.sort(key=lambda d: (ORDER.index(d["name"]) if d["name"] in ORDER else 50, d["name"]))
     has_harness = any(d["name"] == "harness" for d in defs)
     main = {"name": "main session"}
@@ -902,7 +1013,7 @@ def op_reset(o):
     return {"ok": True, "archived": os.path.relpath(dst, HERE)}
 
 
-OPS = {"reset": op_reset, "hook": op_hook, "ingest": op_ingest, "priority": op_priority, "note": op_note, "event": op_event, "step": op_step, "shot": op_shot}
+OPS = {"reset": op_reset, "hook": op_hook, "ingest": op_ingest, "priority": op_priority, "note": op_note, "event": op_event, "step": op_step, "shot": op_shot, "report_save": op_report_save}
 
 
 # ------------------------------------------------------------------ read API
@@ -1025,7 +1136,7 @@ class H(http.server.BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/p/([^/]+)/a/([^/]+)/([a-z_]+)", p)
         if m and SLUG_RE.match(m.group(1)) and NAME_RE.match(m.group(2)):
             d = q_artifact(*m.groups()); return self.send(200, d) if d is not None else self.send(404, {"error": "none"})
-        m = re.fullmatch(r"/shots/(recon|c2)/([^/]+)/(?:shots/)?([^/]+)", p)
+        m = re.fullmatch(r"/shots/(recon|c2)/([^/]+)/(?:shots/)?((?:[^/]+/)?[^/]+)", p)   # shots/<host>/<file> or flat
         if m:
             root = RECON if m.group(1) == "recon" else SHOTS
             f = os.path.realpath(os.path.join(root, m.group(2), "shots", m.group(3)) if m.group(1) == "recon"
@@ -1034,11 +1145,22 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.send(200, open(f, "rb").read(), "image/png" if f.endswith(".png") else "image/jpeg",
                                  {"Cache-Control": "max-age=60"})
             return self.send(404, {"error": "no shot"})
+        if p.startswith("/proof/"):
+            f = proof_image(p[len("/proof/"):])
+            if f: return self.send(200, open(f, "rb").read(), "image/png" if f.lower().endswith(".png") else "image/jpeg", {"Cache-Control": "max-age=60"})
+            return self.send(404, {"error": "no image"})
         if p == "/api/hyps": return self.send(200, q_hyps())
         if p == "/api/reports": return self.send(200, q_reports(qs))
         m = re.fullmatch(r"/api/reports/([A-Za-z0-9.-]{1,80})", p)
         if m:
             d = q_report(m.group(1)); return self.send(200, d) if d else self.send(404, {"error": "none"})
+        if p == "/api/myreports": return self.send(200, q_myreports())
+        if p == "/api/myreport":
+            d = q_myreport((qs.get("path") or [""])[0]); return self.send(200, d) if d else self.send(404, {"error": "none"})
+        if p.startswith("/rimg/"):
+            f = myrep_image(urllib.parse.unquote(p[len("/rimg/"):]))
+            if f: return self.send(200, open(f, "rb").read(), {"png": "image/png", "gif": "image/gif"}.get(f.rsplit(".", 1)[-1].lower(), "image/jpeg"), {"Cache-Control": "max-age=30"})
+            return self.send(404, {"error": "no image"})
         if p == "/api/health": return self.send(200, {"ok": True})
         self.send(404, {"error": "not found"})
 
@@ -1051,7 +1173,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if n > 200 * 1024 * 1024: return self.send(413, {"error": "too big"})
         try:
             o = json.loads(self.rfile.read(n) or b"{}")
-            if m.group(1) not in ("hook", "reset") and not SLUG_RE.match(o.get("program", "")): return self.send(400, {"error": "bad program slug"})
+            if m.group(1) not in ("hook", "reset", "report_save") and not SLUG_RE.match(o.get("program", "")): return self.send(400, {"error": "bad program slug"})
             return self.send(200, OPS[m.group(1)](o))
         except Exception as e:
             return self.send(400, {"error": f"{type(e).__name__}: {e}"})

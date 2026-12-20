@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# patterns-refresh <agent> <class> — regenerate the statistics block of an agent's chapter 12 (disclosed patterns) from the
+# report library (offline).   e.g.  bin/patterns-refresh rce-agent rce  ·  bin/patterns-refresh access-control-agent access-control
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+AG="${1:?usage: patterns-refresh <agent> <class>}"; CL="${2:?usage: patterns-refresh <agent> <class>}"
+CH="$ROOT/.claude/agent-data/$AG/12-disclosed-patterns.md"
+[ -f "$CH" ] || { echo "patterns-refresh: $CH missing" >&2; exit 1; }
+TMP="$(mktemp)"; trap 'rm -f "$TMP"' EXIT
+python3 "$ROOT/bin/reports" patterns --class "$CL" --out "$TMP" >/dev/null
+python3 - "$CH" "$TMP" <<'PY'
+import sys, re
+ch, gen = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+gen = re.sub(r"^# .*\n", "## Statistics\n", gen, count=1)
+ch = re.sub(r"<!-- STATS:BEGIN \(generated\) -->.*<!-- STATS:END -->",
+            lambda m: "<!-- STATS:BEGIN (generated) -->\n" + gen + "\n<!-- STATS:END -->", ch, flags=re.S)
+open(sys.argv[1], "w").write(ch)
+PY
+echo "patterns-refresh: $AG chapter 12 statistics updated ($CL)"

@@ -18,6 +18,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_loader("hb_c2", importlib.machinery.SourceFileLoader("hb_c2", os.path.join(ROOT, "bin", "c2")))
 c2 = importlib.util.module_from_spec(spec); spec.loader.exec_module(c2)
 XSS = re.compile(r"xss|cross.site.script", re.I)
+SSRF = re.compile(r"\bssrf\b|server.side request forgery", re.I)
+AUTHZ = re.compile(r"idor|insecure direct|bola|access control|authori[sz]ation|privilege esc|mass assign|tenant|function.level|vertical|horizontal", re.I)
 RCE = re.compile(r"\brce\b|remote code|command inj|code inj|ssti|template inj|deseriali|expression (lang|inj)|ognl|spel|jndi|log4", re.I)
 
 def kb_all():
@@ -32,7 +34,7 @@ def evidence_files(fid, host):
     out = set()
     for p in pats:
         for f in glob.glob(os.path.join(ROOT, p), recursive=True):
-            if os.path.isfile(f) and "/c2/" not in f: out.add(os.path.relpath(f, ROOT))
+            if os.path.isfile(f) and "/c2/" not in f and "/triage/" not in f: out.add(os.path.relpath(f, ROOT))
     return sorted(out)
 
 def review(fid):
@@ -69,8 +71,8 @@ def review(fid):
             "fires on a real app origin", "sandbox/CDN origins are often out of scope or N/A")
     # RCE quality bar
     if RCE.search(cls + " " + (k.get("title") or "")):
-        add("ok" if re.search(r"1095271|arithmetic|canary|evaluat|delay|sleep|oob|callback|dns|nslookup|interactsh|\bid\b|whoami|hostname|uid=", text, re.I) else "fail",
-            "execution proof written down (canary / proportional delay / OOB callback / id output)", "")
+        add("ok" if re.search(r"1095271|arithmetic|canary|evaluat|delay|sleep|oob|callback|dns|nslookup|interactsh|\bid\b|whoami|hostname|uid=|error.echo|boolean (error|pair)|ok.vs.error|true/false pair|console (is )?(reachable|open|exposed)|script console|version \S+ .*cve-\d{4}", text, re.I) else "fail",
+            "execution proof written down (canary / error-echo / boolean pairs / proportional delay / OOB / id output / console / version+CVE)", "")
         oob = any("oob" in f for f in files) or re.search(r"\boob\b|callback|interactsh|dns", text, re.I)
         tb = re.search(r"delay|sleep", text, re.I)
         add("ok" if oob or not tb or re.search(r"2x|2×|proportional|double", text, re.I) else "warn",
@@ -81,6 +83,37 @@ def review(fid):
             "privilege needed stated (unauth / user / admin)", "drives CVSS PR and whether admin-RCE is by design")
         add("ok" if not re.search(r"upload", text, re.I) or re.search(r"delet|removed|cleanup|clean up", text, re.I) else "warn",
             "uploaded proof files cleaned up / listed for deletion", "")
+    # SSRF quality bar
+    if SSRF.search(cls + " " + (k.get("title") or "")):
+        add("ok" if re.search(r"canary|callback|oob|interactsh|full.read|FULL-READ|BLIND", text, re.I) else "fail",
+            "fetch proven with YOUR canary (callback or full-read)", "bin/ssrf-probe / bin/oob hits <label>")
+        add("ok" if re.search(r"(source|from) ?ip|user.agent|\bUA\b|LinkDeck|Go-http|python-requests|Java/|curl/|HeadlessChrome|wkhtmlto|asn", text, re.I) else "warn",
+            "callback attributed to the target (source IP / User-Agent)", "rules out third-party preview services/scanners")
+        add("ok" if re.search(r"internal|metadata|127\.0\.0\.1|localhost|169\.254|role name|admin console|banner|oracle|open.*closed port", text, re.I) else "warn",
+            "impact beyond a callback (internal page / metadata root / port oracle)", "blind callback-only SSRF is often closed as informative")
+        creds = re.search(r"AccessKeyId|SecretAccessKey|security-credentials/[A-Za-z0-9_+=,.@-]+|access_token|service-accounts/[^/\s]+/token", text)
+        add("fail" if creds else "ok", "no credentials requested or stored", "credential path/value in the evidence — remove it, tell the human" if creds else "")
+        add("ok" if re.search(r"bypass|encod|redirect|allowlist|blocklist|no filter|unfiltered|decimal|hex|@", text, re.I) else "warn",
+            "filter situation stated (none / bypass technique)", "")
+    # access-control quality bar
+    if AUTHZ.search(cls + " " + (k.get("title") or "")):
+        add("ok" if re.search(r"attacker\s*=|victim\s*=|two (test )?accounts|both mine|my (two |test )?accounts|owner\s*=", text, re.I) else "fail",
+            "two of YOUR accounts named (attacker + victim)", "proof must use accounts you own — never real users")
+        add("ok" if re.search(r"marker|victim'?s? (data|email|invoice|object)|contains .*victim|LEAK|same data as owner", text, re.I) else "fail",
+            "response shows the victim's data (marker)", "")
+        add("ok" if re.search(r"control|anon(ymous)?\s*(→|->|=|:)?\s*40[13]|without (session|login)|own object", text, re.I) else "warn",
+            "control request shown (anonymous / own object)", "shows the data isn't public anyway")
+        add("ok" if re.search(r"sequential|enumerab|predictab|leak(s|ed)? via|id source|exposed (via|in)|unguessable|uuid", text, re.I) else "warn",
+            "how the attacker gets the victim's id is stated", "triagers ask 'how would I know the id?' — chapter 11")
+        real = re.search(r"real user|customer data|other customers'? (pii|data) (seen|retrieved)|enumerat(ed|ion) of", text, re.I)
+        add("warn" if real else "ok", "no real users' data collected", "mentions real-user data — mask it, keep one response only" if real else "")
+        if re.search(r"mass assign|role.*admin|write|delete|update|modif", text, re.I):
+            add("ok" if re.search(r"revert|restored|reset|own (object|account)|my (object|account)", text, re.I) else "warn",
+                "state change was on your own objects and reverted", "")
+    # independent triage (triager-agent)
+    tv = k.get("triage")
+    add({"SUBMIT": "ok", "STRENGTHEN": "warn", "KILL": "fail"}.get(tv, "warn"),
+        f"triager verdict: {tv or 'not triaged yet'}", (k.get("triage_note") or "spawn triager-agent / bin/triage packet " + str(k.get("id")))[:160])
     # exclusions
     prog = k.get("c2_program") or c2.default_program()
     sf = os.path.join(ROOT, "scopes", prog + ".scope.yaml")

@@ -1,0 +1,12 @@
+# Scope for the local xss-agent practice target (labs/xss-local). Activate only while testing:
+#   cp labs/xss-local/xsslab.scope.yaml scopes/ && bin/program use xsslab
+program: "xss-local practice lab"
+policy_url: "labs/xss-local/app.py"
+in_scope:
+  - "xsslab.localtest.me"
+out_of_scope: []
+limits:
+  max_rps: 5
+  no_dos: true
+  destructive_actions: deny
+excluded_findings: []

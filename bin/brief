@@ -21,6 +21,8 @@ c2 = load("c2")
 
 STALE_DAYS = 14
 XSS_RX = re.compile(r"xss|cross.site.script", re.I)
+SSRF_RX = re.compile(r"\bssrf\b|server.side request|request forgery \(server|metadata (service|endpoint)|open redirect", re.I)
+AUTHZ_RX = re.compile(r"idor|insecure direct|bola|access control|authori[sz]ation|privilege|mass assign|tenant|forbidden bypass|403 bypass", re.I)
 RCE_RX = re.compile(r"\brce\b|remote code|command inj|code inj|ssti|template inj|deseriali|os command|expression lang|ognl|spel|upload.*shell|web ?shell", re.I)
 OPEN = ("lead", "candidate", "validated", "hold", "")
 now = time.time()
@@ -142,12 +144,19 @@ def gather(slug=None):
                                "new": bool(h["is_new"]), "xss_covered": h["host"].lower() in xss_touched, "xss_urls": xb.get(h["host"].lower(), 0)})
     # KB
     def kbrow(k): return {"id": k.get("id"), "title": k.get("title"), "target": k.get("target"), "class": k.get("class"),
-                          "severity": k.get("severity"), "status": k.get("status") or "lead"}
+                          "severity": k.get("severity"), "status": k.get("status") or "lead", "triage": k.get("triage") or "",
+                          "triage_title": k.get("triage_title") or "", "triage_severity": k.get("triage_severity") or "", "report": k.get("report") or "", "impact": k.get("impact") or "",
+                          "gate": k.get("gate") or "", "gate_route": k.get("gate_route") or "", "gate_note": k.get("gate_note") or ""}
     D["kb"] = {s: [kbrow(k) for k in kb if (k.get("status") or "lead") == s] for s in ("candidate", "validated", "reported", "hold")}
     leads = [kbrow(k) for k in kb if (k.get("status") or "lead") == "lead"]
     D["kb"]["xss_leads"] = [k for k in leads if XSS_RX.search(k["class"] or "")]
     D["kb"]["rce_leads"] = [k for k in leads if RCE_RX.search((k["class"] or "") + " " + (k["title"] or "")) and not XSS_RX.search(k["class"] or "")]
-    D["kb"]["other_leads"] = [k for k in leads if not XSS_RX.search(k["class"] or "") and k not in D["kb"]["rce_leads"]]
+    D["kb"]["authz_leads"] = [k for k in leads if AUTHZ_RX.search((k["class"] or "") + " " + (k["title"] or "")) and k not in D["kb"]["rce_leads"]
+                              and not XSS_RX.search(k["class"] or "")]
+    D["kb"]["ssrf_leads"] = [k for k in leads if SSRF_RX.search((k["class"] or "") + " " + (k["title"] or "")) and k not in D["kb"]["rce_leads"]
+                             and k not in D["kb"]["authz_leads"] and not XSS_RX.search(k["class"] or "")]
+    D["kb"]["other_leads"] = [k for k in leads if not XSS_RX.search(k["class"] or "") and k not in D["kb"]["rce_leads"] and k not in D["kb"]["authz_leads"]
+                              and k not in D["kb"]["ssrf_leads"]]
     rce_done = set()
     if db:
         try:
@@ -156,6 +165,9 @@ def gather(slug=None):
             for r in db.execute("SELECT DISTINCT target FROM activity WHERE agent_type='rce-agent' AND program=? AND target!=''", (slug,)):
                 rce_done.add((r[0] or "").lower())
         except sqlite3.Error: pass
+    for k in kb:   # an RCE-class KB entry on a host = covered
+        if RCE_RX.search((k.get("class") or "") + " " + (k.get("title") or "")):
+            rce_done.add(re.sub(r"^https?://|[/:].*$", "", (k.get("target") or "").lower()))
     D["rce_targets"] = []
     for a in D["apexes"]:
         tf = os.path.join(c2.RECON, a["apex"], "rce.targets.jsonl")
@@ -166,6 +178,57 @@ def gather(slug=None):
                 D["rce_targets"].append({"host": t["host"], "score": t.get("score", 0), "why": "; ".join(t.get("reasons", [])[:2])[:160],
                                          "covered": t["host"] in rce_done})
     D["rce_targets"].sort(key=lambda x: -x["score"])
+    az_done = set()
+    if db:
+        try:
+            for r in db.execute("SELECT DISTINCT host FROM hyps WHERE program=? AND class IN ('idor','access-control') AND status!='untested'", (slug,)):
+                az_done.add(r[0])
+            for r in db.execute("SELECT DISTINCT target FROM activity WHERE agent_type='access-control-agent' AND program=? AND target!=''", (slug,)):
+                az_done.add((r[0] or "").lower())
+        except sqlite3.Error: pass
+    for k in kb:
+        if AUTHZ_RX.search((k.get("class") or "") + " " + (k.get("title") or "")):
+            az_done.add(re.sub(r"^https?://|[/:].*$", "", (k.get("target") or "").lower()))
+    D["authz_targets"] = []
+    for a in D["apexes"]:
+        tf = os.path.join(c2.RECON, a["apex"], "authz.targets.jsonl")
+        if os.path.exists(tf):
+            for line in open(tf, encoding="utf-8", errors="replace"):
+                try: t = json.loads(line)
+                except ValueError: continue
+                why = "; ".join(filter(None, ["role-only: " + ", ".join(t.get("role_only", [])[:2]) if t.get("role_only") else "",
+                                               f"{len(t.get('object_refs', []))} object endpoints" if t.get("object_refs") else "",
+                                               f"{len(t.get('privileged', []))} privileged routes" if t.get("privileged") else "",
+                                               "id params: " + ", ".join(t.get("id_params", [])[:2]) if t.get("id_params") else ""]))
+                D["authz_targets"].append({"host": t["host"], "score": t.get("score", 0), "why": why[:160], "covered": t["host"] in az_done})
+    D["authz_targets"].sort(key=lambda x: -x["score"])
+    sf_done = set()
+    if db:
+        try:
+            for r in db.execute("SELECT DISTINCT host FROM hyps WHERE program=? AND class='ssrf' AND status!='untested'", (slug,)): sf_done.add(r[0])
+            for r in db.execute("SELECT DISTINCT target FROM activity WHERE agent_type='ssrf-agent' AND program=? AND target!=''", (slug,)):
+                sf_done.add((r[0] or "").lower())
+        except sqlite3.Error: pass
+    for k in kb:
+        if SSRF_RX.search((k.get("class") or "") + " " + (k.get("title") or "")):
+            sf_done.add(re.sub(r"^https?://|[/:].*$", "", (k.get("target") or "").lower()))
+    D["ssrf_targets"] = []
+    for a in D["apexes"]:
+        tf = os.path.join(c2.RECON, a["apex"], "ssrf.targets.jsonl")
+        if os.path.exists(tf):
+            for line in open(tf, encoding="utf-8", errors="replace"):
+                try: t = json.loads(line)
+                except ValueError: continue
+                D["ssrf_targets"].append({"host": t["host"], "score": t.get("score", 0), "why": "; ".join(t.get("reasons", [])[:2])[:160],
+                                          "covered": t["host"] in sf_done, "urlvals": bool(t.get("url_values"))})
+    D["ssrf_targets"].sort(key=lambda x: -x["score"])
+    try:
+        _acc = c2.__dict__.get("_acc_mod")
+        import importlib.util, importlib.machinery
+        sp = importlib.util.spec_from_loader("hb_accounts", importlib.machinery.SourceFileLoader("hb_accounts", os.path.join(ROOT, "bin", "accounts")))
+        _acc = importlib.util.module_from_spec(sp); sp.loader.exec_module(_acc)
+        D["accounts"] = len(_acc.for_program(slug))
+    except Exception: D["accounts"] = 0
     # program memory
     mem = os.path.join(ROOT, "knowledge", slug + ".md")
     D["memory"] = {"exists": os.path.exists(mem), "path": os.path.relpath(mem, ROOT),
@@ -177,9 +240,10 @@ def gather(slug=None):
     if os.path.exists(rdb):
         try: rep_full = sqlite3.connect(f"file:{rdb}?mode=ro", uri=True).execute("SELECT COUNT(*) FROM reports WHERE class='xss' AND status='fetched'").fetchone()[0]
         except sqlite3.Error: pass
-    D["ready"] = {"caido_proxy": bool(os.environ.get("CAIDO_PROXY")), "bb_header": bool(os.environ.get("HACKBOT_BB_HEADER")),
-                  "accounts_file": os.path.exists(os.path.join(ROOT, "poc.config.json")),
+    D["ready"] = {"caido_proxy": bool(os.environ.get("CAIDO_PROXY")), "bb_header": bool(os.environ.get("HACKBOT_BB_HEADER")) or str(D["limits"].get("bb_header", "")).lower() in ("none", "not required", "false"),
+                  "accounts_file": os.path.exists(os.path.join(ROOT, "accounts.json")) or os.path.exists(os.path.join(ROOT, "poc.config.json")),
                   "xss_corpus": os.path.exists(os.path.join(ROOT, ".claude/agent-data/xss-agent/corpus/index.json")),
+                  "rce_corpus": os.path.exists(os.path.join(ROOT, ".claude/agent-data/rce-agent/corpus/index.json")),
                   "report_library_xss_fulltext": rep_full, "rps": os.environ.get("HACKBOT_RPS") or limits.get("max_rps")}
     D["next"] = next_moves(D)
     return D
@@ -193,7 +257,10 @@ def next_moves(D):
     if not D["active"]: mv.append(("human", f"activate the scope: bin/program use {D['program']}", "scope-check only honours scope.yaml"))
     for a in run: mv.append(("wait", f"{a['agent']} is working on {a['target'] or a['task'][:60]}", f"{a['actions']} actions, since {ago(a['since'])}"))
     for k in D["kb"]["candidate"]: mv.append(("human", f"reproduce {k['id']} {k['severity'] or ''} {k['title']} ({k['target']}) — run bin/review {k['id']} first", "candidate"))
-    for k in D["kb"]["validated"]: mv.append(("human", f"draft + submit {k['id']} {k['title']} (bin/report)", "validated, not reported"))
+    for k in D["kb"]["validated"]:
+        if k.get("triage") in ("SUBMIT", "KILL", "STRENGTHEN"): continue   # handled by the triage/impact/report moves below
+        if k.get("report"): mv.append(("human", f"read + submit {k['id']} {k['title']} — report: {k['report']}", "validated, report written"))
+        else: mv.append(("reporter-agent", f"write the report for {k['id']} {k['title']}", "validated, no report yet"))
     if not D["memory"]["exists"]: mv.append(("harness", f"create {D['memory']['path']} from knowledge/_TEMPLATE.md", "no program memory"))
     for n in D["memory"]["next"][:3]: mv.append(("harness", "from last session: " + n, "program memory › Next session"))
     rdy = D["ready"]
@@ -204,15 +271,59 @@ def next_moves(D):
         if q.get("grade") == "C" and not any(x["agent"] == "recon-agent" for x in run):
             mv.append(("recon-agent", f"finish recon of {a['apex']} — clear the recon-check blockers", "; ".join(q.get("blockers", [])[:2])))
         if a["stale"]: mv.append(("recon-agent", f"refresh recon of {a['apex']} (last {ago(a['updated'])})", "stale recon → new hosts / diff"))
+    # RCE first when it's a console / known-CVE product (fastest criticals), else after the XSS queue
+    rce_todo = [t for t in D["rce_targets"] if not t["covered"] and t["host"] not in busy]
+    hot = [t for t in rce_todo if "exposed:" in t["why"] or t["score"] >= 15]
+    for k in D["kb"]["rce_leads"][:4]: mv.append(("rce-agent", f"work lead {k['id']} {k['title']} ({k['target']})", "RCE-class lead in KB"))
+    for t in hot[:3]: mv.append(("rce-agent", f"RCE surface on {t['host']} (score {t['score']})", t["why"]))
     todo = sorted((h for h in D["hosts"] if not h["xss_covered"] and h["host"] not in busy),
                   key=lambda h: (-(h["xss_urls"] > 0), h["tier"] != "must-see", -h["xss_urls"]))
     for h in todo[:4]: mv.append(("xss-agent", f"XSS on {h['host']} [{h['tier']}]",
                                   (f"XSS surface score {h['xss_urls']} (xss.targets.md); " if h["xss_urls"] else "") + (h["why"] or h["title"])))
     for host, n in sorted(D["hyps"]["untested"].get("xss", {}).items(), key=lambda x: -x[1])[:3]:
         if host not in busy: mv.append(("xss-agent", f"work {n} untested XSS idea(s) on {host} (bin/hyp list --host {host})", "test plan"))
-    for k in D["kb"]["rce_leads"][:4]: mv.append(("rce-agent", f"work lead {k['id']} {k['title']} ({k['target']})", "RCE-class lead in KB"))
-    for t in [t for t in D["rce_targets"] if not t["covered"] and t["host"] not in busy][:3]:
-        mv.append(("rce-agent", f"RCE surface on {t['host']} (score {t['score']})", t["why"]))
+    # pipeline: found → quick check → impact → triager → report
+    cand = [k for k in D["kb"]["candidate"] if not k.get("triage")]
+    ungated = [k for k in cand if not k.get("gate")]
+    if ungated:
+        mv.insert(0, ("harness", "quick check " + ", ".join(k["id"] for k in ungated[:8]) + ": bin/triage check --new",
+                      "offline scope / vendor-host / duplicate gate before any impact or triage work"))
+    for k in [k for k in cand if k.get("gate") == "HOLD"][:4]:
+        mv.insert(0, ("human", f"decide on {k['id']} ({k.get('target')}): {k.get('gate_note','')[:140]}", "quick check HOLD"))
+    untri = [k for k in cand if k.get("gate") == "PASS" and (k.get("gate_route") == "triager" or k.get("impact"))]
+    if untri:
+        mv.insert(0, ("triager-agent", f"triage {len(untri)} candidate(s): " + ", ".join(k["id"] for k in untri[:8]) + ("…" if len(untri) > 8 else ""),
+                      "final version (base bug + chain) — independent repro, dups, objections, honest severity"))
+    sub_ = [k for k in D["kb"]["candidate"] + D["kb"]["validated"] if k.get("triage") == "SUBMIT"]
+    lowsev = lambda k: (k.get("triage_severity") or k.get("severity") or "").lower() in ("low", "medium", "p3", "p4")
+    try:
+        import importlib.util as _iu, importlib.machinery as _im
+        _sp = _iu.spec_from_loader("hb_chain", _im.SourceFileLoader("hb_chain", os.path.join(ROOT, "bin", "chain")))
+        _ch = _iu.module_from_spec(_sp); _sp.loader.exec_module(_ch)
+        imp = [k for _, k, _ in _ch.rank_targets(_ch.kb.load(), D.get("program"))]
+    except Exception: imp = []
+    if imp:
+        mv.insert(0, ("impact-agent", "impact pass on " + ", ".join(k["id"] for k in imp[:6]) + ("…" if len(imp) > 6 else ""),
+                      "STRENGTHEN-for-impact / KILLed for no impact / Low-Medium SUBMIT — look for the chain that makes it pay"))
+    norep = [k for k in sub_ if not k.get("report")]
+    if norep:
+        mv.insert(0, ("reporter-agent", "write report(s) for " + ", ".join(k["id"] for k in norep[:6]),
+                      "triager says SUBMIT — human-voice report + step-by-step repro (+ repro.sh), dry-run and linted"))
+    for k in [k for k in sub_ if k.get("report")][:5]:
+        mv.insert(0, ("human", f"read, reproduce + submit {k['id']} — {k.get('triage_title') or k.get('title','')} ({k.get('triage_severity') or k.get('severity','')}) — report: {k['report']}",
+                      "triager SUBMIT + report written"))
+    sf_todo = [t for t in D["ssrf_targets"] if not t["covered"] and t["host"] not in busy]
+    for k in D["kb"]["ssrf_leads"][:4]: mv.append(("ssrf-agent", f"work lead {k['id']} {k['title']} ({k['target']})", "SSRF lead in KB"))
+    for t in [t for t in sf_todo if t["urlvals"]][:2] + [t for t in sf_todo if not t["urlvals"]][:2]:
+        mv.append(("ssrf-agent", f"SSRF surface on {t['host']} (score {t['score']})", t["why"]))
+    az_todo = [t for t in D["authz_targets"] if not t["covered"] and t["host"] not in busy]
+    if (az_todo or D["kb"]["authz_leads"]) and D.get("accounts", 0) < 2:
+        mv.append(("human", f"add two test accounts for {D['program']} (bin/accounts init; different orgs if the app has them)",
+                   f"access-control testing needs them — {len(az_todo)} host(s) with authz surface waiting"))
+    else:
+        for k in D["kb"]["authz_leads"][:4]: mv.append(("access-control-agent", f"work lead {k['id']} {k['title']} ({k['target']})", "access-control lead in KB"))
+        for t in az_todo[:3]: mv.append(("access-control-agent", f"access control on {t['host']} (score {t['score']})", t["why"]))
+    for t in [t for t in rce_todo if t not in hot][:3]: mv.append(("rce-agent", f"RCE surface on {t['host']} (score {t['score']})", t["why"]))
     for k in D["kb"]["xss_leads"][:4]: mv.append(("xss-agent", f"work lead {k['id']} {k['title']} ({k['target']})", "XSS lead in KB"))
     if D["kb"]["other_leads"]:
         cl = sorted({(k["class"] or "?").lower() for k in D["kb"]["other_leads"]})
@@ -230,7 +341,8 @@ def render(D):
     P(f"# {D['name']}  [{D['program']}]{'' if D['active'] else '   ⚠ NOT the active scope'}")
     P(f"scope: {len(D['scope_in'])} in / {len(D['scope_out'])} out · max_rps {lim.get('max_rps','?')} · "
       f"scanning {'NO' if str(lim.get('no_automated_scanning','')).lower()=='true' else 'allowed'} · "
-      f"ATO {'forbidden' if str(lim.get('no_account_takeover','')).lower()=='true' else '?'} · destructive {lim.get('destructive_actions','?')}")
+      f"ATO {'forbidden' if str(lim.get('no_account_takeover','')).lower()=='true' else '?'} · destructive {lim.get('destructive_actions','?')}"
+      + (" · STOP ON 500" if str(lim.get('stop_on_500','')).lower()=='true' else ""))
     if D["excluded"]: P("excluded findings: " + "; ".join(D["excluded"][:8]))
     if D["focus"]: P("program focus: " + "; ".join(D["focus"][:6]))
     P("\n## Agents now")
@@ -257,6 +369,11 @@ def render(D):
     if hs: P("- test plan: " + " · ".join(f"{v} {s}" for s, v in hs.items()) + "  (bin/hyp list)")
     if D["rce_targets"]: P("- RCE surface: " + ", ".join(f"{t['host']}{'' if t['covered'] else ' (untested)'}" for t in D["rce_targets"][:6]))
     P(f"- RCE leads: {len(k['rce_leads'])}")
+    if D["authz_targets"]: P("- Access-control surface: " + ", ".join(f"{t['host']}{'' if t['covered'] else ' (untested)'}" for t in D["authz_targets"][:6])
+                             + f" · test accounts: {D.get('accounts', 0)}")
+    P(f"- Access-control leads: {len(k['authz_leads'])}")
+    if D["ssrf_targets"]: P("- SSRF surface: " + ", ".join(f"{t['host']}{'' if t['covered'] else ' (untested)'}" for t in D["ssrf_targets"][:6]))
+    P(f"- SSRF leads: {len(k['ssrf_leads'])}")
     P(f"- XSS leads: {len(k['xss_leads'])} · other-class leads (no specialist): {len(k['other_leads'])} · reported: {len(k['reported'])}")
     m = D["memory"]
     P(f"\n## Program memory ({m['path']}{'' if m['exists'] else ' — MISSING'})")
@@ -264,7 +381,7 @@ def render(D):
     r = D["ready"]
     P("\n## Readiness")
     P(f"- Caido proxy {'ok' if r['caido_proxy'] else 'MISSING'} · BB header {'ok' if r['bb_header'] else 'MISSING'} · test accounts file {'yes' if r['accounts_file'] else 'no'} · "
-      f"XSS corpus {'ok' if r['xss_corpus'] else 'missing (bin/xss-corpus)'} · report library {r['report_library_xss_fulltext'] if r['report_library_xss_fulltext'] is not None else 'missing'} XSS write-ups · rps {r['rps'] or '?'}")
+      f"XSS corpus {'ok' if r['xss_corpus'] else 'missing (bin/xss-corpus)'} · RCE corpus {'ok' if r['rce_corpus'] else 'missing (bin/rce-corpus)'} · report library {r['report_library_xss_fulltext'] if r['report_library_xss_fulltext'] is not None else 'missing'} XSS write-ups · rps {r['rps'] or '?'}")
     P("\n## Next moves (proposal — the human approves)")
     for i, (who, what, why) in enumerate(D["next"][:12], 1):
         P(f"{i}. [{who}] {what}  — {why}")

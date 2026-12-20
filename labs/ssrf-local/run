@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# labs/ssrf-local/run start|stop — deliberately vulnerable SSRF practice target in a locked-down rootless container.
+# App: http://ssrflab.localtest.me:18103/ · your canary (plays a server you control): http://canary.localtest.me:18104/ (hits: /_hits)
+# Both bound to 127.0.0.1 only. The lab's fetcher connects to loopback only (no internet egress).
+set -euo pipefail; cd "$(dirname "$0")"
+case "${1:-start}" in
+  start) podman build -q -t hackbot-ssrflab . >/dev/null
+         podman rm -f hackbot-ssrflab >/dev/null 2>&1 || true
+         podman run -d --name hackbot-ssrflab -p 127.0.0.1:18103:8000 -p 127.0.0.1:18104:18104 \
+           --add-host canary.localtest.me:127.0.0.1 --add-host ssrflab.localtest.me:127.0.0.1 --add-host files.linkdeck.test:127.0.0.1 \
+           --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-new-privileges --memory 256m --pids-limit 64 hackbot-ssrflab >/dev/null
+         echo "ssrf-local lab: http://ssrflab.localtest.me:18103/  ·  canary: http://canary.localtest.me:18104/" ;;
+  stop)  podman rm -f -t 2 hackbot-ssrflab >/dev/null && echo "ssrf-local lab stopped" ;;
+esac

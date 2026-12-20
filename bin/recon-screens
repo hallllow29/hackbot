@@ -10,15 +10,37 @@ Scope safety: gowitness follows redirects inside Chrome and can't block them. So
 out-of-scope hop and records `redirect_blocked`. Every URL passes bin/scope-check first (default-deny).
 
 Output (same format as recon-shots, so the C2 dashboard and recon-profile read it):
-  findings/recon/<apex>/shots/<file>.jpeg + shots/index.jsonl {url, final_url, status, title, shot, tool, ...}
+  findings/recon/<apex>/shots/<host>/<scheme>_<port>.jpeg (one folder per subdomain)
+  + shots/index.jsonl {url, final_url, status, title, shot: "shots/<host>/<file>", tool, ...}
 """
 import json, os, re, shutil, subprocess, sys, urllib.parse
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROXY = os.environ.get("CAIDO_PROXY", "")
 BB = os.environ.get("HACKBOT_BB_HEADER", "")
+def _bb_for_active():
+    """the BB header belongs to one program (HACKBOT_BB_HEADER_FOR): never send it while another program is active"""
+    want = os.environ.get("HACKBOT_BB_HEADER_FOR", "")
+    if not want: return True
+    try:
+        for l in open(os.path.join(HERE, "scope.yaml"), errors="replace"):
+            if l.startswith("program:"): return want in l
+    except OSError: pass
+    return False
+if BB and not _bb_for_active(): BB = ""
 RPS = float(os.environ.get("HACKBOT_RPS", "2") or 2)
 
+
+def per_host(SH, url, shot):
+    """move a gowitness screenshot into shots/<host>/<scheme>_<port>.<ext> (one folder per subdomain)"""
+    try:
+        u = urllib.parse.urlsplit(url); host = re.sub(r"[^a-z0-9._-]", "_", (u.hostname or "").lower())
+        if not host or not shot or not os.path.isfile(shot): return shot
+        port = u.port or (80 if u.scheme == "http" else 443)
+        dst_dir = os.path.join(SH, host); os.makedirs(dst_dir, exist_ok=True)
+        dst = os.path.join(dst_dir, f"{u.scheme}_{port}" + (os.path.splitext(shot)[1] or ".jpeg"))
+        os.replace(shot, dst); return dst
+    except Exception: return shot
 
 def log(m): print(f"[recon-screens] {m}", file=sys.stderr)
 
@@ -109,8 +131,9 @@ def main():
                 except ValueError: continue
                 shot = g.get("file_name") or g.get("filename") or g.get("screenshot") or ""
                 if shot and not os.path.isabs(shot): shot = os.path.join(SH, os.path.basename(shot))
+                shot = per_host(SH, g.get("url") or "", shot)
                 rec = {"url": g.get("url"), "final_url": g.get("final_url") or g.get("url"), "status": g.get("response_code") or g.get("status_code"),
-                       "title": (g.get("title") or "")[:300], "shot": shot if shot and os.path.exists(shot) else "", "tool": "gowitness",
+                       "title": (g.get("title") or "")[:300], "shot": os.path.relpath(shot, D) if shot and os.path.exists(shot) else "", "tool": "gowitness",
                        "tech": [t.get("value") if isinstance(t, dict) else t for t in (g.get("technologies") or [])][:20],
                        "error": g.get("failed_reason") if g.get("failed") else ""}
                 fh = urllib.parse.urlsplit(rec["final_url"] or "").hostname

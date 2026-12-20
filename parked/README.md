@@ -12,11 +12,8 @@ test plan, accounts, evidence format, HANDOFF block, untrusted-content rule) and
 
 | parked agent | its skills |
 |---|---|
-| access-control-agent | access-control, protocol-analysis |
 | auth-agent | auth-attacks, protocol-analysis |
-| injection-agent | injection, protocol-analysis |
-| ssrf-agent | ssrf-cloud |
+| injection-agent | injection, protocol-analysis — RCE parts (cmdi, SSTI, deserialization) now live in rce-agent; restore it for SQL/NoSQL, XXE, LDAP, CRLF |
 | logic-agent | business-logic |
 | chain-agent | chaining |
-| validator-agent | validator, poc-writer |
 | exploit-agent | (old generalist, replaced by the class agents above) |

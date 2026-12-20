@@ -7,6 +7,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 apex="${1:-}"; [ -z "$apex" ] && { echo "usage: recon <apex-domain>"; exit 2; }
 RL="${HACKBOT_RPS:-2}"
+# the BB header belongs to one program (HACKBOT_BB_HEADER_FOR): drop it while another program is active
+if [ -n "${HACKBOT_BB_HEADER_FOR:-}" ] && ! grep -q "^program:.*${HACKBOT_BB_HEADER_FOR}" "$HERE/scope.yaml" 2>/dev/null; then HACKBOT_BB_HEADER=""; fi
 mkdir -p findings/recon
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 

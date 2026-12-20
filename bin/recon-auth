@@ -24,6 +24,7 @@ c2, acc = load("c2"), load("accounts")
 PROXY = os.environ.get("CAIDO_PROXY")
 if not PROXY: sys.exit("recon-auth: CAIDO_PROXY not set — authenticated traffic must go through Caido (source env.sh)")
 KATANA = shutil.which("katana") or os.path.expanduser("~/go/bin/katana")
+OOSP = subprocess.run([os.path.join(ROOT, "bin", "scope-check"), "--path-regex"], capture_output=True, text=True).stdout.strip()   # out-of-scope paths
 if not os.path.exists(KATANA): sys.exit("recon-auth: katana missing (bin/install-recon-tools)")
 RPS = os.environ.get("HACKBOT_RPS", "2")
 DANGER = r"(logout|log-out|signout|sign-out|delete|remove|destroy|unsubscribe|deactivate|disable|revoke|cancel|purge|reset|terminate|shutdown|restart|wipe|drop|approve|reject|confirm|pay|checkout|transfer|send|invite|close)"
@@ -44,8 +45,10 @@ for a in accounts:
         print(f"recon-auth: {a['name']}: {'no live host matches its hosts' if not starts else 'no auth headers set'} — skipped"); continue
     lst = os.path.join(OUT, "raw", f"auth.{a['name']}.start"); open(lst, "w").write("\n".join(starts) + "\n")
     cmd = [KATANA, "-list", lst, "-d", str(DEPTH), "-jc", "-fs", "fqdn", "-silent", "-rl", str(RPS), "-proxy", "http://" + PROXY,
-           "-cos", DANGER, "-ef", "png,jpg,jpeg,gif,svg,woff,woff2,ttf,ico,css,mp4,mp3"]
+           "-cos", DANGER + (("|" + OOSP) if OOSP else ""), "-ef", "png,jpg,jpeg,gif,svg,woff,woff2,ttf,ico,css,mp4,mp3"]
     bb = os.environ.get("HACKBOT_BB_HEADER")
+    want = os.environ.get("HACKBOT_BB_HEADER_FOR", "")
+    if bb and want and not any(l.startswith("program:") and want in l for l in open(os.path.join(ROOT, "scope.yaml"), errors="replace")): bb = None  # header belongs to another program
     if bb: cmd += ["-H", bb]
     for k, v in hdr.items(): cmd += ["-H", f"{k}: {v}"]
     print(f"recon-auth: crawling as {a['name']} ({a.get('role','?')}) on {len(starts)} host(s), depth {DEPTH}, {RPS} rps")

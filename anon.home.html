@@ -1,0 +1,1817 @@
+
+
+
+<!DOCTYPE html>
+
+<html lang="de" class="wm-js wm-jsm wien">
+
+<head>
+    <title>Mein Wien - Mein Wien</title>
+    <meta name="request-verification-token" content="CfDJ8PQllZ68EvVNiZei4bA71PP1-BclQSVfdSXq7YW1Qc53vDpo5b1Ilt1WVWfquevPvEoi-nWJeNL38HL_ZfIjdIZg2c63Oq-IIK7mEnLDAaUzNSZqeRHeJBoacp7KfCU9uspWsfkrGSI4ywThfwButt0" />
+
+    <script>
+        window.CONFIG = {"HostUrlBase":"https://mein.wien.gv.at","HostUrl":"https://mein.wien.gv.at","HostPage":"/","LoginUrl":"https://mein.wien.gv.at/login","Debug":false};
+        window.DSS_DATA =  {
+  "login": false,
+  "ida": false,
+  "isHighestSecClass": false,
+  "adresse": [],
+  "adressAllowed": false,
+  "personDataAllowed": false,
+  "termins": [],
+  "activities": []
+};
+        window.CHECKDUPLICATES = 'True' === 'True';
+    </script>
+
+    
+
+<meta property="og:type" content="website">
+<meta property="og:locale" content="de_AT">
+
+<meta property="og:title" content="Mein Wien - Mein Wien">
+<meta property="og:url" content="https://mein.wien.gv.at/">
+<meta property="og:image" content="https://mein.wien.gv.at/favicon.png">
+<meta property="og:description" content="Mein Wien">
+<meta property="og:site_name" content="Mein Wien">
+
+<meta name="description" content="Mein Wien">
+<meta name="msapplication-TileColor" content="#ffffff">
+    <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=2.0" />
+
+<link rel="icon" href="/favicon.ico" />
+<link rel="icon" href="/favicon.png" type="image/png" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+<script>
+    function PLPageHead()
+    {
+        document.documentElement.classList.remove("wm-no-js");
+        document.documentElement.classList.add("wm-js");
+
+        // Wenn JavaScript Module und damit auch nomodule unterstuetzt werden,
+        // werden gewisse Komponenten anders dargestellt. Daf�r braucht es eine weitere Klasse.
+        if ("noModule" in HTMLScriptElement.prototype) {
+            document.documentElement.classList.add("wm-jsm");
+        }
+
+        // Checken, ob globale Ankuendigungen bereits weggeclickt worden sind.
+        if (localStorage.getItem("notification")) {
+            document.documentElement.classList.add("no-notification");
+        }
+    }
+
+    PLPageHead(); 
+</script>
+
+<script src="/PL/js/polyfill/svgxuse.min.js" nomodule async></script>
+
+<link rel="stylesheet" href="/PL/css/vendor/tiny-slider.min.css" media="all" />
+<link rel="stylesheet" href="/PL/css/vendor/leaflet.min.css" media="all" />
+<link rel="stylesheet" href="/PL/css/main.min.css" />
+<link rel="stylesheet" href="/PL/css/main-medium.min.css" media="(min-width: 768px)" />
+<link rel="stylesheet" href="/PL/css/main-large.min.css" media="(min-width: 845px)" />
+<link rel="stylesheet" href="/PL/css/print.min.css" media="print" />
+<link rel="stylesheet" href="/PL/css/motion.min.css" media="(prefers-reduced-motion: no-preference)" />
+
+<link rel="preload" href="/PL/fonts/WienerMelangeVF.woff2" as="font" type="font/woff2" crossorigin />
+
+<meta name="description" content="desc" />
+
+<style>
+    .wm-card__canvas-inner svg {
+        width: 100%;
+        height: 90%;
+    }
+</style>
+
+    <link href="/dist/css/bundle.css?v=V6gRMpbUZp7zk3etaR9YpLujW8VJJoAKl0Uo4BgFYTQ" rel="stylesheet">
+    <script src="/dist/js/bundle.js?v=0Blo_c_c6WcvQtI2zEzC7CDiRj0clLt83p3Blbn8rBw"></script>
+</head>
+
+<body id="top" class="js-wm-site loggedout">
+
+    <div id="layout-body" class="wm-site-wrapper js-wm-site-wrapper layout-body">
+
+        
+
+<header class="wm-site-header js-wm-site-header">
+
+    <div class="wm-skip-links js-wm-skip-links wm-h-vh">
+        <a href="#content" class="wm-btn wm-btn--small js-wm-skip-link">Zum Inhalt springen </a>
+        <a href="/Barrierefreiheit" class="wm-btn wm-btn--small wm-btn--i js-wm-skip-link">Barrierefreiheit</a>
+    </div>
+
+    <div class="wm-site-header__inner">
+
+        <span class="wm-site-header__logo">
+    <a class="wm-site-header__logo-link" href="/" aria-label="Startseite wien.gv.at">
+        <span class="wm-h-vh">Startseite wien.gv.at</span>
+        <div class="logo">
+            <svg viewBox="0 0 311 142"
+                 aria-label="Stadt Wien"
+                 width="80"
+                 class="wm-logo"
+                 aria-hidden="true"
+                 focusable="false">
+                <path class="wm-logo__image"
+                      fill="#FF0000"
+                      d="M55.3 53.6V15.3H14.2c0 13.3 1 26.2 2.9 38.3h38.2zM55.3 65.7h-36c6.9 32.7 20.2 57.1 36 62.2V65.7zM67.3 53.6V15.3h41.1c0 13.3-1 26.2-2.9 38.3H67.3zM67.3 65.7h36c-6.9 32.7-20.2 57.1-36 62.2V65.7z" />
+                <path class="wm-logo__text"
+                      fill="#292929"
+                      d="M153.5 65.2c-2.4 0-4.7-.3-6.9-1s-4.4-1.7-6.6-3.1l1.3-8.4h.3c2.1 1.6 4.1 2.7 6.2 3.3 2.1.6 4 .9 5.7.9 5 0 7.5-1.9 7.5-5.6 0-1.3-.4-2.5-1.1-3.5-.7-1-2-2.1-3.8-3.1l-6-3.4c-3.5-1.9-5.9-4-7.4-6.2s-2.2-4.7-2.2-7.4c0-4.2 1.4-7.5 4.2-9.9 2.8-2.4 6.6-3.6 11.3-3.6 4.3 0 8.3 1.1 11.9 3.2l-1.3 8.1h-.3c-1.4-1-3-1.7-4.9-2.2-1.9-.5-3.6-.7-5.3-.7-4.4 0-6.6 1.7-6.6 5 0 1.2.4 2.3 1.1 3.3.8 1 2.2 2.1 4.4 3.3l5.3 2.9c3.3 1.8 5.8 3.8 7.3 6s2.3 4.8 2.3 7.8c0 4.5-1.5 8-4.5 10.6-2.8 2.5-6.8 3.7-11.9 3.7zM183.8 64c-1.6-2.2-2.7-4.6-3.5-7.4-.8-2.8-1.2-6-1.2-9.5V39h-5.7v-7.6h5.7v-9.7h9v9.7h7.7l-1.3 7.6H188v7.4c0 3.7.5 6.9 1.5 9.6 1 2.7 2.4 5.3 4.3 7.6v.4h-10zM209 64.6c-3.2 0-5.7-.8-7.5-2.5-1.9-1.7-2.8-4-2.8-7.1 0-3.1 1.1-5.5 3.2-7.3 2.2-1.8 5.1-2.8 8.8-3.2l9.1-.9v-.1c0-1.8-.5-3.1-1.5-4-1-.9-2.8-1.4-5.4-1.4-1.9 0-3.9.2-5.9.7-2 .5-3.6 1-4.8 1.6h-.4l1.3-7.7c1.4-.6 3.1-1 5.1-1.5 2-.4 4.2-.6 6.4-.6 4.9 0 8.5 1.1 10.8 3.4 2.3 2.3 3.4 5.6 3.4 10v10.4c0 1.7.1 3.4.4 5 .2 1.6.6 3 1.2 4.2v.4h-8.5c-.3-.6-.5-1.5-.7-2.4-.2-1-.3-1.9-.4-2.7h-.4c-.8 1.6-2.3 2.9-4.3 4s-4.4 1.7-7.1 1.7zm-1.1-10.3c0 1 .3 1.8.9 2.4.6.6 1.7 1 3.1 1 2.3 0 4.1-.7 5.6-2s2.2-3.1 2.2-5.2v-.8l-6.9.8c-1.7.2-3 .6-3.8 1.1-.7.6-1.1 1.5-1.1 2.7zM260.9 64v-4.9h-.4c-1 1.8-2.4 3.2-4.3 4.2s-4 1.5-6.4 1.5c-2.9 0-5.4-.7-7.6-2.1-2.2-1.4-3.9-3.4-5.1-6-1.2-2.6-1.8-5.6-1.8-9 0-3.4.6-6.4 1.8-9 1.2-2.6 2.9-4.5 5.1-6 2.2-1.4 4.7-2.1 7.6-2.1 2.2 0 4.2.4 6 1.3 1.8.9 3.2 2.1 4.2 3.6h.5V15.3h9.1V64h-8.7zm-8.1-7c2.5 0 4.4-.9 5.9-2.6 1.5-1.7 2.2-4 2.2-6.7 0-2.8-.7-5.1-2.2-6.7-1.5-1.7-3.5-2.5-5.9-2.5-2.5 0-4.5.8-5.9 2.5-1.5 1.6-2.2 3.9-2.2 6.8 0 2.8.7 5.1 2.2 6.7 1.4 1.6 3.3 2.5 5.9 2.5zM284.9 64c-1.6-2.2-2.7-4.6-3.5-7.4-.8-2.8-1.2-6-1.2-9.5V39h-5.7v-7.6h5.7v-9.7h9v9.7h7.7l-1.3 7.6h-6.4v7.4c0 3.7.5 6.9 1.5 9.6 1 2.7 2.4 5.3 4.3 7.6v.4h-10.1zM161.6 126.1h-11c-1.1-2.4-2.3-5.4-3.5-9-1.3-3.6-2.5-7.5-3.6-11.9-1.2-4.4-2.2-8.9-3.1-13.7-.9-4.7-1.5-9.4-1.8-14.1h9.9c.3 4.3.9 8.8 1.7 13.5.8 4.7 1.7 9.2 2.8 13.7 1.1 4.4 2.2 8.5 3.4 12.2h.5l9.9-33h7.3l9.9 33h.5c1.2-3.7 2.3-7.8 3.3-12.2 1-4.4 1.9-9 2.7-13.7.8-4.7 1.3-9.2 1.7-13.5h9.7c-.3 4.7-1 9.4-1.8 14.1-.9 4.7-1.9 9.3-3.1 13.7-1.2 4.4-2.4 8.3-3.6 11.9-1.3 3.6-2.4 6.6-3.5 9h-11l-8.2-27.4h-.7l-8.4 27.4zM213.1 88.3c-1.7 0-3.1-.5-4.2-1.6s-1.6-2.4-1.6-4 .5-3 1.6-4 2.5-1.6 4.2-1.6c1.7 0 3.1.5 4.2 1.6 1.1 1 1.6 2.4 1.6 4s-.5 2.9-1.6 4c-1.1 1-2.5 1.6-4.2 1.6zm-4.6 37.8V93.4h9.1v32.7h-9.1zM241.4 126.9c-3.6 0-6.6-.7-9.2-2.1-2.6-1.4-4.6-3.4-5.9-5.9-1.4-2.6-2.1-5.5-2.1-9 0-3.6.7-6.7 2.2-9.3 1.5-2.6 3.5-4.6 6-5.9 2.6-1.4 5.5-2.1 8.7-2.1 4.8 0 8.5 1.5 11.2 4.4 2.7 2.9 4 7 4 12.2v2l-22.5 2.5c.6 2 1.7 3.4 3.2 4.2 1.6.8 3.5 1.2 5.7 1.2 2.1 0 4.2-.3 6.4-.8 2.1-.6 3.7-1.2 4.8-1.9h.5l-1.3 7.8c-1.2.6-2.9 1.2-5.1 1.8-2.1.6-4.3.9-6.6.9zm-.5-27c-2 0-3.7.6-5 1.9-1.3 1.2-2.1 3.1-2.4 5.6l13.9-1.6c-.3-2-1-3.5-2.1-4.4-1.3-1-2.7-1.5-4.4-1.5zM262.6 126.1V93.4h8.2V99h.4c.8-1.9 2.2-3.4 4.1-4.6 1.9-1.1 4.1-1.7 6.6-1.7 3.8 0 6.8 1.3 9 3.8s3.3 6.1 3.3 10.6v19.1h-9.1v-17.9c0-5.1-2.1-7.7-6.3-7.7-2.1 0-3.8.8-5.1 2.3-1.3 1.5-1.9 3.5-1.9 6v17.3h-9.2z" />
+            </svg>
+            <a class="beta-link" href="/Beta-Test">BETA</a>
+        </div>
+    </a>
+</span>
+
+        <div class="wm-u-df">
+
+                <div class="wm-u-df wm-u-aic wm-u-gm">
+
+                        <a id="header-anmelden-link" href="https://mein.wien.gv.at/login" class="wm-u-df wm-u-aic wm-u-gxs">
+                            <span class="wm-nav-main__login-text wm-btn__text wm-btn__text--l">Anmelden </span>
+                            <svg class="wm-icon" width="28" height="28" aria-hidden="true" focusable="false">
+                                <use xlink:href="/img/patternlib/sprite.symbol.svg#contact_alternative"></use>
+                            </svg>
+                        </a>
+                </div>
+
+            <div class="wm-u-df wm-u-mls">
+    <nav class="wm-nav-main"
+         data-wm-nav-main="true"
+         aria-labelledby="mainnav_title">
+        <span hidden id="mainnav_title">Hauptmenü</span>
+        <a href="#"
+           class="wm-nav-main__toggle wm-nav-main-btn"
+           data-wm-nav-main-toggle>
+            <span class="wm-nav-main-btn__text wm-nav-main-btn__text--burger wm-h-vh">Menü </span><span>
+                <svg class="wm-icon wm-nav-main-btn__icon wm-nav-main-btn__icon--open"
+                     width="28"
+                     height="28"
+                     aria-hidden="true"
+                     focusable="false">
+                    <use xlink:href="/img/patternlib/sprite.symbol.svg#burger" />
+                </svg>
+                <svg class="wm-icon wm-nav-main-btn__icon wm-nav-main-btn__icon--close"
+                     width="28"
+                     height="28"
+                     aria-hidden="true"
+                     focusable="false">
+                    <use xlink:href="/img/patternlib/sprite.symbol.svg#close" />
+                </svg>
+            </span>
+        </a>
+        <div class="wm-nav-main__header" data-wm-nav-main-header></div>
+        <div class="wm-nav-main__inner" data-wm-nav-main-inner tabindex="-1">
+            <div class="wm-nav-main__content" id="nav_content">
+                <div class="wm-nav-main__lists">
+                    <ol class="wm-nav-main__list wm-nav-main__list--1">
+                        <li>
+                            <a href="/" class="wm-nav-main__link wm-nav-main__link--active" data-idx="/"><span>Mein Wien</span></a>
+                        </li>
+                        <li>
+                            <a href="/Meine-Amtswege/" class="wm-nav-main__link" data-idx="/Meine-Amtswege"><span>Amtswege</span></a>
+                        </li>
+                    </ol>
+                </div>
+            </div>
+        </div>
+    </nav>
+</div>
+
+        </div>
+    </div>
+</header>
+
+<script>
+    URI.loginHref("#header-anmelden-link");
+</script>
+
+
+        <main id="layout-main" class="wm-site-content layout-main" data-wm-site-content>
+            <div class="wm-u-mbxl" id="content" tabIndex="-1">
+                <div class="layout-page-content" id="page-content">
+
+                    
+
+
+                        <div class="wm-stage">
+    <div class="wm-stage__content">
+        <div class="wm-stage__text">
+            <h1 id="stage-title" class="wm-stage__heading">Mein Stadt Wien Konto</h1>
+        </div>
+    </div>
+</div>
+
+<section class="wm-section wm-u-mbxl">
+	<div class="wm-section__content">
+		<div class="wm-row">
+			<div class="wm-block">
+				<p>
+					Erstellen Sie jetzt ein Stadt Wien Konto und nutzen Sie auf Sie
+					persönlich zugeschnittene Funktionen, zum Beispiel:
+				</p>
+				<ul class="wm-list--reset">
+					<li class="wm-u-df wm-u-aic">
+						<img src="/img/teaser/amtswege.svg" width="22" height="22" alt="" class="wm-u-mrxs" />
+						<span>Amtswege bequem online erledigen</span>
+					</li>
+					<li class="wm-u-df wm-u-aic">
+						<img src="/img/teaser/feder.svg" width="22" height="22" alt="" class="wm-u-mrxs" />
+						Mehr Komfort durch Datenvorbefüllung
+					</li>
+					<li class="wm-u-df wm-u-aic">
+						<img src="/img/teaser/information.svg" width="22" height="22" alt="" class="wm-u-mrxs" />
+						<span>Aktuellen Status Ihrer Anträge prüfen</span>
+					</li>
+					<li class="wm-u-df wm-u-aic">
+						<img src="/img/teaser/uhr.svg" width="22" height="22" alt="" class="wm-u-mrxs" />
+						<span>Termine buchen</span>
+					</li>
+					<li class="wm-u-df wm-u-aic">
+						<img src="/img/teaser/standortzeichen.svg" width="22" height="22" alt="" class="wm-u-mrxs" />
+						<span>Neuigkeiten aus Ihrem Grätzl erfahren</span>
+					</li>
+					<li class="wm-u-df wm-u-aic">
+						<img src="/img/teaser/pt.svg" width="22" height="22" alt="" class="wm-u-mrxs" />
+						<span>Meldungen von ausgewählten Öffi-Verbindungen erhalten</span>
+					</li>
+				</ul>
+				<p>
+					<a href="/Registrieren" class="wm-btn wm-u-mrs wm-u-mbs wm-btn--min">
+						<span>Konto Erstellen</span>
+					</a>
+					<a id="anmelden-button" href="#" class="wm-btn wm-btn--i wm-btn--min">
+						<span>Anmelden</span>
+					</a>
+				</p>
+			</div>
+		</div>
+	</div>
+</section>
+
+<script>
+	AFTERLOAD.push(() => URI.loginHref("#anmelden-button"));
+</script>
+                    <section class="wm-section">
+
+
+
+
+<div id="dashboard" />
+
+<script>
+    window.DASHBOARD = {};
+</script>
+
+<script src="/dist/js/pages/dashboard.js?v=jBQ28Zri2IafQeP5P8JQl00EIMx_yGGY1p53atyz_ws"></script>
+
+                    </section>
+
+
+                </div>
+            </div>
+        </main>
+
+        
+<footer class="wm-site-footer">
+    <div class="wm-section__content">
+
+        <div class="wm-photo-credits js-wm-photo-credits" hidden>
+            <strong>Foto-Credits:</strong><br />
+        </div>
+
+        <ul class="wm-h-links--noline wm-u-mbxxs wm-list--reset wm-list--pipe-lg">
+            <li>
+    <a href="https://konto.wien.gv.at/" target="blank">
+        Stadt Wien Konto <span class="wm-h-vh">( Öffnet in einem neuen Fenster )</span>
+    </a>
+</li>
+<li>
+    <a rel="noopener noreferrer" href="https://www.wien.gv.at/info/impressum.html" target="_blank">
+        Impressum <span class="wm-h-vh">( Öffnet in einem neuen Fenster )</span>
+    </a>
+</li>
+<li>
+    <a href="/Datenschutzinformationen" target="_self">Datenschutz</a>
+</li>
+<li>
+    <a href="/Barrierefreiheit" target="_self">Barrierefreiheit</a>
+</li>
+<li>
+    <a href="/Hilfe" target="_self">Hilfe</a>
+</li>
+        </ul>
+
+        <small>
+            &copy; Stadt Wien, Rathaus, A-1010 Wien
+        </small>
+    </div>
+</footer>
+
+    </div>
+
+    
+
+<div id="modal-container">
+        
+
+<div id="dss-generic-form-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-generic-form-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="wm-h-vh" id="dss-generic-form-modal-title">
+                        Optionen
+                    </h2>
+            </div>
+
+            <form id="dss-generic-form-modal-form" aria-label="dss-generic-form-modal-form" novalidate>
+
+                <div class="modal-body">
+                        <div></div>
+
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-generic-form-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-generic-form-modal-cancel-text-cancel">
+                                        Abbrechen
+                                    </span>
+                                </button>
+                                
+<button id="dss-generic-form-modal-submit" class="wm-btn btn-submit-indicator " type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-generic-form-modal-submit-text">Speichern</span>
+</button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-confirm-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-confirm-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-confirm-modal-title">
+                        Sicherheitsabfrage
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-confirm-modal-form" aria-label="dss-confirm-modal-form" novalidate>
+
+                <div class="modal-body">
+                        <div>Akzeptieren Sie diese Änderung ?</div>
+
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-confirm-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-confirm-modal-cancel-text-cancel">
+                                        Abbrechen
+                                    </span>
+                                </button>
+                                
+<button id="dss-confirm-modal-submit" class="wm-btn btn-submit-indicator " type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-confirm-modal-submit-text">&#xDC;bernehmen</span>
+</button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-transfer-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-transfer-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-transfer-modal-title">
+                        Transferdialog
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-transfer-modal-form" aria-label="dss-transfer-modal-form" novalidate>
+
+                <div class="modal-body">
+                        <div></div>
+
+                        <div id="dss-transfer-modal-loading" class="loading wm-u-df wm-u-jcc wm-u-pyl">
+                            <div class="spin-grow secondary">
+                                <span class="wm-h-vh">Wird geladen...</span>
+                            </div>
+                        </div>
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-transfer-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-transfer-modal-cancel-text-cancel">
+                                        Abbrechen
+                                    </span>
+                                </button>
+                                
+<button id="dss-transfer-modal-submit" class="wm-btn btn-submit-indicator " type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-transfer-modal-submit-text">Weiter</span>
+</button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-multiple-account-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-multiple-account-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-multiple-account-modal-title">
+                        Mehrfache Konten gefunden
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-multiple-account-modal-form" aria-label="dss-multiple-account-modal-form" novalidate>
+
+                <div class="modal-body">
+                        <div></div>
+
+                        <div id="dss-multiple-account-modal-loading" class="loading wm-u-df wm-u-jcc wm-u-pyl">
+                            <div class="spin-grow secondary">
+                                <span class="wm-h-vh">Wird geladen...</span>
+                            </div>
+                        </div>
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-multiple-account-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-multiple-account-modal-cancel-text-cancel">
+                                        Abbrechen
+                                    </span>
+                                </button>
+                                
+<button id="dss-multiple-account-modal-submit" class="wm-btn btn-submit-indicator " type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-multiple-account-modal-submit-text">Konto&#xFC;bersicht anfordern</span>
+</button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-kontakt-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-kontakt-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-kontakt-modal-title">
+                        Kontakt zum Stadtservice Wien ♥
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-kontakt-modal-form" aria-label="dss-kontakt-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+
+
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-kontakt-email">
+    <span>
+        <span class="input-label" id="dss-kontakt-email-label" aria-hidden="true">Meine E-Mail-Adresse</span>
+        <span class="a11-label wm-u-dn">Meine E-Mail-Adresse</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-kontakt-email"
+                name="email"
+                class="email"
+                value=""
+                type="text"
+                autocomplete="email"
+                
+                disabled
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-kontakt-email-error  >
+
+        </div>
+
+            <div id="dss-kontakt-email-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+<p class="wm-u-mtxxs wm-u-tmute">
+    <small>Bei Rückfragen kontaktieren wir Sie über diese Adresse</small>
+</p>
+
+
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-kontakt-betreff">
+    <span>
+        <span class="input-label" id="dss-kontakt-betreff-label" aria-hidden="true">Betreff</span>
+        <span class="a11-label wm-u-dn">Betreff</span>
+            <abbr aria-hidden="true" title="Pflichtfeld">*</abbr>
+            <span class="wm-u-dn">Erforderlich</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-kontakt-betreff"
+                name="betreff"
+                class="betreff"
+                value=""
+                type="text"
+                autocomplete="off"
+                required
+                
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-kontakt-betreff-error  >
+
+        </div>
+
+            <div id="dss-kontakt-betreff-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+<div class="wm-u-mbm">
+    <label for="dss-kontakt-nachricht">Nachricht</label>
+    <textarea id="dss-kontakt-nachricht" name="nachricht" required></textarea>
+</div>
+
+
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-kontakt-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-kontakt-modal-cancel-text-cancel">
+                                        Abbrechen
+                                    </span>
+                                </button>
+                                
+<button id="dss-kontakt-modal-submit" class="wm-btn btn-submit-indicator " type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-kontakt-modal-submit-text">Absenden</span>
+</button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-secclass-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-secclass-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-secclass-modal-title">
+                        ID Austria notwendig
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-secclass-modal-form" aria-label="dss-secclass-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+    <div style="text-align: justify; text-justify: auto;">
+        Um diese Informationen zu sehen, melden Sie sich bitte mit ihrer ID Austria in Mein Wien an.
+        <br />
+        <br />
+        <button class="wm-btn--block ida-redirect-login">
+            ID AUSTRIA ANMELDUNG
+        </button>
+    </div>
+
+
+                </div>
+
+
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-account-exist-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-account-exist-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-account-exist-modal-title">
+                        Konto bereits vorhanden
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-account-exist-modal-form" aria-label="dss-account-exist-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+
+
+<p>
+    Sie haben sich bereits früher bei einem Service der Stadt Wien
+    mit diesem Benutzernamen und dieser E-Mailadresse registriert.
+    <br />
+    Damit haben Sie bereits ein
+    <strong>
+        Stadt Wien Konto
+    </strong>.
+</p>
+
+<div class="wm-u-mtl">
+        <a class="wm-btn" href="https://mein.wien.gv.at/login?type=Handy-Signatur" id="dss-modal-login-ida">
+            <i class="material-icons">smartphone</i>Einloggen mit ID Austria
+        </a>
+</div>
+
+                </div>
+
+
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-share-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-share-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="max-width : 250px;">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-share-modal-title">
+                        Teilen
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-share-modal-form" aria-label="dss-share-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+
+<div class="wm-u-df wm-u-jcsb wm-u-mbm" id="dss-share-icons">
+    <a class="wm-link--unstyled" href="#" id="dss-share-facebook" target="_blank" title="Facebook">
+        <img alt="Facebook" height="40" src="/img/icons/facebook.svg" width="40" />
+        <span class="wm-h-vh">( Öffnet in einem neuen Fenster )</span>
+    </a>
+    <a class="wm-link--unstyled" href="#" id="dss-share-twitter" target="_blank" title="Twitter">
+        <img alt="Twitter" height="40" src="/img/icons/twitter.svg" width="40" />
+        <span class="wm-h-vh">( Öffnet in einem neuen Fenster )</span>
+    </a>
+    <a class="wm-link--unstyled" href="#" id="dss-share-email" target="_blank" title="E-Mail">
+        <img alt="E-Mail" height="40" src="/img/icons/mail.svg" width="40" />
+        <span class="wm-h-vh">( Öffnet in einem neuen Fenster )</span>
+    </a>
+</div>
+<button class="wm-btn--i wm-btn--block dss-share-copy" id="dss-share-button">
+    <img alt="Kopieren" class="wm-u-mrs" height="20" src="/img/icons/link_kopieren.svg" width="20" />
+    Link kopieren
+</button>
+
+                </div>
+
+
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-kiddata-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-kiddata-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-kiddata-modal-title">
+                        Ihre Kund*innen-Nummer Abfrage
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-kiddata-modal-form" aria-label="dss-kiddata-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+
+<div id="kiddata-kundennr-login" class="wm-u-dn">
+    <p><strong>Sie sind angemeldet, aber...</strong></p>
+    <div class="wm-u-df wm-u-jcc wm-u-aic">
+        <div style="text-align: justify; text-justify: auto;">
+            Um dieses Service nutzen zu können, müssen Sie Ihr
+            <a href="/Mein-Profil?expand=dss-profil-id-austria&modal=dss-kiddata-modal">
+                Stadt Wien Konto mit Ihrer ID Austria verknüpfen
+            </a>.
+            <br /><br />
+            Falls Sie noch keine ID Austria haben, bekommen Sie diese bei einer
+            <a href="https://www.oesterreich.gv.at/id-austria/registrierungsuebersicht.html" target="_blank">
+                ID Austria - Registrierung
+                <span class="wm-h-vh">( Öffnet in einem neuen Fenster )</span>
+            </a>.
+            <br />
+        </div>
+    </div>
+</div>
+
+<div class="wm-u-dn" style="font-size: 16px;" id="kiddata-kundennr-response">
+    <div id="kiddata-kundennr-persons"></div>
+    <div id="kiddata-kundennr-info" class="wm-u-dn">
+        <div class="wm-u-mbl wm-u-mtl">
+            Verwenden Sie Ihre Kund*innen-Nummer für die Anmeldung für einen geförderten Kindergartenplatz
+            in einem <strong>privaten</strong> Wiener Kindergarten, einer Kindergruppe oder bei Tageseltern.
+        </div>
+        <div style="font-size: 12px;" class="wm-u-mbm">
+            Diese Daten werden nicht in Mein Wien gespeichert.
+            <br />
+            Verantwortlich für den Inhalt: Stadt Wien Kindergärten (MA10).
+        </div>
+    </div>
+</div>
+
+
+                        <div id="dss-kiddata-modal-loading" class="loading wm-u-df wm-u-jcc wm-u-pyl">
+                            <div class="spin-grow secondary">
+                                <span class="wm-h-vh">Wird geladen...</span>
+                            </div>
+                        </div>
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-kiddata-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-kiddata-modal-cancel-text-cancel">
+                                        Schliessen
+                                    </span>
+                                </button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-email-change-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-email-change-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-email-change-modal-title">
+                        E-Mailadresse ändern
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-email-change-modal-form" aria-label="dss-email-change-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+
+<div class="wm-u-mbm">
+    
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-email-change-modal-password">
+    <span>
+        <span class="input-label" id="dss-email-change-modal-password-label" aria-hidden="true">Ihr aktuelles Passwort</span>
+        <span class="a11-label wm-u-dn">Ihr aktuelles Passwort</span>
+            <abbr aria-hidden="true" title="Pflichtfeld">*</abbr>
+            <span class="wm-u-dn">Erforderlich</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr dss-password-input">
+            <input id="dss-email-change-modal-password"
+                name="password"
+                class="password"
+                value=""
+                type="password"
+                autocomplete="off"
+                required
+                
+                data-hint=""
+                data-required="aktuelles Passwort"
+                aria-invalid=false aria-describedby=dss-email-change-modal-password-error  >
+
+                <button type="button" 
+                        class="wm-btn wm-btn--clean" 
+                        id="password-auge-password" 
+
+                        name="password_auge" 
+                        data-target="dss-email-change-modal-password"
+                        aria-controls="dss-email-change-modal-password"
+                        aria-pressed="false"
+                        aria-label="Passwort einblenden">
+                        <img src="/img/icons/eye.svg" alt="" aria-hidden="true" />
+                </button>
+        </div>
+
+            <div id="dss-email-change-modal-password-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+</div>
+
+<div class="wm-u-mbm">
+    
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-email-change-modal-email">
+    <span>
+        <span class="input-label" id="dss-email-change-modal-email-label" aria-hidden="true">Ihre neue E-Mailadresse</span>
+        <span class="a11-label wm-u-dn">Ihre neue E-Mailadresse</span>
+            <abbr aria-hidden="true" title="Pflichtfeld">*</abbr>
+            <span class="wm-u-dn">Erforderlich</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-email-change-modal-email"
+                name="email"
+                class="email"
+                value=""
+                type="text"
+                autocomplete="email"
+                required
+                
+                data-hint="hint-email"
+                data-required="neue E-Mailadresse"
+                aria-invalid=false aria-describedby=hint-email  >
+
+        </div>
+
+            <div id="dss-email-change-modal-email-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+</div>
+
+<div class="wm-u-mbm wm-u-fz--smaller" id="hint-email">
+    <p>E-Mail-Adresse muss folgende Bedingungen erfüllen:</p>
+    <ul>
+        <li>Muss ein gültiges E-Mail-Format haben (z. B. name@domain.at)</li>
+        <li>Keine Leerzeichen oder Sonderzeichen außer Punkt, Bindestrich und Unterstrich</li>
+        <li>Muss eine gültige Domain enthalten</li>
+    </ul>
+</div>
+
+
+
+
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-email-change-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-email-change-modal-cancel-text-cancel">
+                                        Abbrechen
+                                    </span>
+                                </button>
+                                
+<button id="dss-email-change-modal-submit" class="wm-btn btn-submit-indicator " type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-email-change-modal-submit-text">Speichern</span>
+</button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-telefon-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-telefon-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-telefon-modal-title">
+                        Mobiltelefon
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-telefon-modal-form" aria-label="dss-telefon-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+
+<div class="wm-u-mbm">
+    
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-telefon-country">
+    <span>
+        <span class="input-label" id="dss-telefon-country-label" aria-hidden="true">Landesvorwahl</span>
+        <span class="a11-label wm-u-dn">Landesvorwahl</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-telefon-country"
+                name="country"
+                class="country"
+                value=""
+                type="text"
+                autocomplete="off"
+                placeholder="Suche Landesvorwahl ..."
+                
+                
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-telefon-country-error  >
+
+        </div>
+
+            <div id="dss-telefon-country-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+</div>
+
+<div class="wm-u-mbm">
+    
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-telefon-number">
+    <span>
+        <span class="input-label" id="dss-telefon-number-label" aria-hidden="true">Mobiltelefon</span>
+        <span class="a11-label wm-u-dn">Mobiltelefon</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-telefon-number"
+                name="number"
+                class="number"
+                value=""
+                type="text"
+                autocomplete="tel"
+                
+                
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-telefon-number-error  >
+
+        </div>
+
+            <div id="dss-telefon-number-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+</div>
+
+<div class="wm-u-mbm">
+    
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-telefon-token">
+    <span>
+        <span class="input-label" id="dss-telefon-token-label" aria-hidden="true">Verifizierungstoken</span>
+        <span class="a11-label wm-u-dn">Verifizierungstoken</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-telefon-token"
+                name="token"
+                class="token"
+                value=""
+                type="text"
+                autocomplete="off"
+                
+                disabled
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-telefon-token-error  >
+
+        </div>
+
+            <div id="dss-telefon-token-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+</div>
+
+
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-telefon-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-telefon-modal-cancel-text-cancel">
+                                        Abbrechen
+                                    </span>
+                                </button>
+                                
+<button id="dss-telefon-modal-submit" class="wm-btn btn-submit-indicator " type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-telefon-modal-submit-text">Token Anfordern</span>
+</button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-payment-delete-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-payment-delete-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="max-width : 456px;">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-payment-delete-modal-title">
+                        
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-payment-delete-modal-form" aria-label="dss-payment-delete-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+
+<div class="img-container">
+    <img alt="loeschen" src="/img/payment/trash.svg" width="100" height="83" />
+</div>
+
+<div class="modal-text">
+    <h2>Zahlungsart löschen</h2>
+</div>
+
+<div class="modal-text">
+    <h3>Möchten Sie die folgende Zahlungsart wirklich löschen?</h3>
+</div>
+
+<div class="dss-payment-delete-modal-card" id="dss-payment-delete-modal-card"></div>
+
+<div class="payment-button-container">
+
+    
+<button id="dss-payment-delete-modal-submit" class="wm-btn btn-submit-indicator wm-btn--block wm-btn--figma" type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-payment-delete-modal-submit-text">L&#xF6;schen</span>
+</button>
+
+    <button id="dss-payment-delete-modal-cancel"
+            class="wm-btn wm-btn--block wm-btn--i wm-btn--figma" 
+            data-dismiss="modal">
+        Abbrechen
+    </button>
+</div>
+
+
+                </div>
+
+
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-payment-add-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-payment-add-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-payment-add-modal-title">
+                        
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-payment-add-modal-form" aria-label="dss-payment-add-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+<div class="modal-text">
+    <h2>Zahlungsart hinzufügen</h2>
+</div>
+
+<div class="modal-text">
+    <h3>Pflichtfelder sind mit Stern (*) markiert.</h3>
+</div>
+
+<div>
+    <input id="dss-payments-zustimmung" type="checkbox" class="wm-h-vh">
+    <label for="dss-payments-zustimmung" class="wm-form-label wm-form-label--radio">
+        <small class="wm-u-tmute" style="text-align:justify-all;">
+            „Ich stimme zu, dass die von mir ausgewählten Zahlungsmethoden als bevorzugte Zahlungsmittel
+            für die Durchführung von Zahlungen in meinem Stadt Wien Konto gespeichert werden.
+            Ich kann diese Zustimmung jederzeit widerrufen. Weitere Details finden Sie in den
+            <a href="https://mein.wien.gv.at/Datenschutzinformationen" target="_blank">
+                Datenschutzinformationen
+                <span class="wm-h-vh">( Öffnet in einem neuen Fenster )</span>
+            </a>.“
+        </small>
+    </label>
+</div>
+
+<div class="payment-button-container">
+
+    
+<button id="dss-payment-add-modal-submit" class="wm-btn btn-submit-indicator wm-btn--block wm-btn--figma" type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-payment-add-modal-submit-text">Weiter</span>
+</button>
+
+    <button id="dss-payment-add-modal-cancel"
+            class="wm-btn wm-btn--block wm-btn--i wm-btn--figma"
+            data-dismiss="modal">
+        Abbrechen
+    </button>
+</div>
+
+
+                </div>
+
+
+            </form>
+        </div>
+    </div>
+</div>
+        
+
+<div id="dss-address-modal"
+     class="modal fade"
+     tabindex="-1"
+     aria-labelledby="dss-address-modal-title"
+     aria-modal="true"
+     role="dialog"
+     hidden>
+    <div class="modal-dialog" style="">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                    <h2 class="modal-title" id="dss-address-modal-title">
+                        Address Editor
+                    </h2>
+                        <button class="close wm-btn--clean wm-modal__close" data-dismiss="modal" aria-label="Close">
+                            <span class="wm-h-vh">Schließen</span>
+                            <svg viewBox="0 0 123.14 123.14" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                                <path fill="none" d="M0 0h123.14v123.14H0z"></path>
+                                <path fill="currentColor"
+                                      d="M103.72 23.63l-4.24-4.24-37.9 37.9-37.91-37.9-4.24 4.24 37.9 37.9-37.9 37.91 4.24 4.24 37.91-37.9 37.9 37.9 4.24-4.24-37.9-37.91 37.9-37.9z">
+                                </path>
+                            </svg>
+                        </button>
+            </div>
+
+            <form id="dss-address-modal-form" aria-label="dss-address-modal-form" novalidate>
+
+                <div class="modal-body">
+                            
+
+
+<div class="wm-u-mbm">
+    
+
+    <fieldset>
+        <legend class="wm-h-vh">Region</legend>
+        <div class="wm-u-dfw">
+
+                <div>
+                    <input class="wm-h-vh"
+                        id="dss-address-modal-switch-wien"
+                        type="radio"
+                        name="dss-address-modal-switch"
+                        value="in Wien"
+                         required 
+                        
+                         >
+
+                    <label id="dss-address-modal-switch-wien-label" class="wm-form-label wm-form-label--radio wm-u-mrl wm-u-mb0" for="dss-address-modal-switch-wien">
+                        <span>
+                                <span>in Wien</span>
+                        </span>
+                    </label>
+
+                </div>
+                <div>
+                    <input class="wm-h-vh"
+                        id="dss-address-modal-switch-no-wien"
+                        type="radio"
+                        name="dss-address-modal-switch"
+                        value="nicht in Wien"
+                         required 
+                        
+                         >
+
+                    <label id="dss-address-modal-switch-no-wien-label" class="wm-form-label wm-form-label--radio wm-u-mrl wm-u-mb0" for="dss-address-modal-switch-no-wien">
+                        <span>
+                                <span>nicht in Wien</span>
+                        </span>
+                    </label>
+
+                </div>
+        </div>
+    </fieldset>
+        <div id="dss-address-modal-switch-error" class="wm-form-message wm-form-message--error"></div>
+
+</div>
+
+
+
+<div class="wm-u-w100 wm-u-mbm">
+        
+<label class="wm-form-label " for="dss-address-modal-search">
+    <span>
+        <span class="input-label" id="dss-address-modal-search-label" aria-hidden="true">Wohnort</span>
+        <span class="a11-label wm-u-dn">Wohnort</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-address-modal-search"
+                name="search"
+                class="search"
+                value=""
+                type="text"
+                autocomplete="off"
+                placeholder="Suche mit Stra&#xDF;e und Hausnummer ..."
+                
+                
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-address-modal-search-error  >
+
+        </div>
+
+            <div id="dss-address-modal-search-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+<div id="dss-address-modal-inputs-container">
+
+    <div class="grid-res-6-1">
+
+        
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-address-modal-street">
+    <span>
+        <span class="input-label" id="dss-address-modal-street-label" aria-hidden="true">Stra&#xDF;e</span>
+        <span class="a11-label wm-u-dn">Stra&#xDF;e</span>
+            <abbr aria-hidden="true" title="Pflichtfeld">*</abbr>
+            <span class="wm-u-dn">Erforderlich</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-address-modal-street"
+                name="street"
+                class="street"
+                value=""
+                type="text"
+                autocomplete="off"
+                required
+                disabled
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-address-modal-street-error  >
+
+        </div>
+
+            <div id="dss-address-modal-street-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+        
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-address-modal-number">
+    <span>
+        <span class="input-label" id="dss-address-modal-number-label" aria-hidden="true">Nummer</span>
+        <span class="a11-label wm-u-dn">Nummer</span>
+            <abbr aria-hidden="true" title="Pflichtfeld">*</abbr>
+            <span class="wm-u-dn">Erforderlich</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-address-modal-number"
+                name="number"
+                class="number"
+                value=""
+                type="text"
+                autocomplete="off"
+                required
+                disabled
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-address-modal-number-error  >
+
+        </div>
+
+            <div id="dss-address-modal-number-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+        
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-address-modal-stair">
+    <span>
+        <span class="input-label" id="dss-address-modal-stair-label" aria-hidden="true">Stiege</span>
+        <span class="a11-label wm-u-dn">Stiege</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-address-modal-stair"
+                name="stair"
+                class="stair"
+                value=""
+                type="text"
+                autocomplete="off"
+                
+                disabled
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-address-modal-stair-error  >
+
+        </div>
+
+            <div id="dss-address-modal-stair-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+        
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-address-modal-door">
+    <span>
+        <span class="input-label" id="dss-address-modal-door-label" aria-hidden="true">T&#xFC;r</span>
+        <span class="a11-label wm-u-dn">T&#xFC;r</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-address-modal-door"
+                name="door"
+                class="door"
+                value=""
+                type="text"
+                autocomplete="off"
+                
+                disabled
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-address-modal-door-error  >
+
+        </div>
+
+            <div id="dss-address-modal-door-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+        
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-address-modal-zip">
+    <span>
+        <span class="input-label" id="dss-address-modal-zip-label" aria-hidden="true">Postleitzahl</span>
+        <span class="a11-label wm-u-dn">Postleitzahl</span>
+            <abbr aria-hidden="true" title="Pflichtfeld">*</abbr>
+            <span class="wm-u-dn">Erforderlich</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-address-modal-zip"
+                name="zip"
+                class="zip"
+                value=""
+                type="text"
+                autocomplete="off"
+                required
+                disabled
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-address-modal-zip-error  >
+
+        </div>
+
+            <div id="dss-address-modal-zip-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+        
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label " for="dss-address-modal-city">
+    <span>
+        <span class="input-label" id="dss-address-modal-city-label" aria-hidden="true">Stadt</span>
+        <span class="a11-label wm-u-dn">Stadt</span>
+            <abbr aria-hidden="true" title="Pflichtfeld">*</abbr>
+            <span class="wm-u-dn">Erforderlich</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-address-modal-city"
+                name="city"
+                class="city"
+                value=""
+                type="text"
+                autocomplete="off"
+                required
+                disabled
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-address-modal-city-error  >
+
+        </div>
+
+            <div id="dss-address-modal-city-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+
+    </div>
+
+    <div id="dss-address-modal-type-container" class="wm-u-mbl wm-u-mtl">
+        
+
+    <fieldset>
+        <legend class="wm-h-vh">Adress Bezeichnung</legend>
+        <div class="wm-u-dfw">
+
+                <div>
+                    <input class="wm-h-vh"
+                        id="dss-address-modal-type-zu-hause"
+                        type="radio"
+                        name="dss-address-modal-type"
+                        value="Zu Hause"
+                         required 
+                        
+                         >
+
+                    <label id="dss-address-modal-type-zu-hause-label" class="wm-form-label wm-form-label--radio wm-u-mrl wm-u-mb0" for="dss-address-modal-type-zu-hause">
+                        <span>
+                                <span>zu Hause</span>
+                        </span>
+                    </label>
+
+                </div>
+                <div>
+                    <input class="wm-h-vh"
+                        id="dss-address-modal-type-arbeit"
+                        type="radio"
+                        name="dss-address-modal-type"
+                        value="Arbeit"
+                         required 
+                        
+                         >
+
+                    <label id="dss-address-modal-type-arbeit-label" class="wm-form-label wm-form-label--radio wm-u-mrl wm-u-mb0" for="dss-address-modal-type-arbeit">
+                        <span>
+                                <span>Arbeit</span>
+                        </span>
+                    </label>
+
+                </div>
+                <div>
+                    <input class="wm-h-vh"
+                        id="dss-address-modal-type-andere"
+                        type="radio"
+                        name="dss-address-modal-type"
+                        value="Andere"
+                         required 
+                        
+                         >
+
+                    <label id="dss-address-modal-type-andere-label" class="wm-form-label wm-form-label--radio wm-u-mrl wm-u-mb0" for="dss-address-modal-type-andere">
+                        <span>
+                                <span>Bezeichnung selbst wählen:</span>
+                        </span>
+                    </label>
+
+                </div>
+        </div>
+    </fieldset>
+        <div id="dss-address-modal-type-error" class="wm-form-message wm-form-message--error"></div>
+
+        
+
+<div class="wm-u-w100 ">
+        
+<label class="wm-form-label wm-h-vh" for="dss-address-modal-type-input">
+    <span>
+        <span class="input-label" id="dss-address-modal-type-input-label" aria-hidden="true">Address Title</span>
+        <span class="a11-label wm-u-dn">Address Title</span>
+    </span>
+</label>
+
+        <div class="wm-u-pr ">
+            <input id="dss-address-modal-type-input"
+                name="type-input"
+                class="type-input"
+                value=""
+                type="text"
+                autocomplete="off"
+                
+                
+                data-hint=""
+                data-required=""
+                aria-invalid=false aria-describedby=dss-address-modal-type-input-error  >
+
+        </div>
+
+            <div id="dss-address-modal-type-input-error" class="wm-form-message wm-form-message--error"></div>
+</div>
+    </div>
+
+    <div id="dss-address-modal-standart-container">
+        
+
+    <fieldset>
+        <legend class="wm-h-vh">Standardadresse</legend>
+        <div class="wm-u-dfw">
+
+                <div>
+                    <input class="wm-h-vh"
+                        id="dss-address-modal-standard"
+                        type="checkbox"
+                        name="dss-address-modal-standard"
+                        value="standard"
+                         required 
+                        
+                         >
+
+                    <label id="dss-address-modal-standard-label" class="wm-form-label wm-form-label--radio wm-u-mrl wm-u-mb0" for="dss-address-modal-standard">
+                        <span>
+                                <span>Als meine Standardadresse festlegen</span>
+                        </span>
+                    </label>
+
+                </div>
+        </div>
+    </fieldset>
+        <div id="dss-address-modal-standard-error" class="wm-form-message wm-form-message--error"></div>
+
+    </div>
+
+</div>
+
+                </div>
+
+
+                    <div class="modal-footer">
+                                <button id="dss-address-modal-cancel"
+                                        type="button"
+                                        class="wm-btn wm-btn--i"
+                                        data-dismiss="modal">
+                                    <span id="dss-address-modal-cancel-text-cancel">
+                                        Abbrechen
+                                    </span>
+                                </button>
+                                
+<button id="dss-address-modal-submit" class="wm-btn btn-submit-indicator " type="button" >
+    <div class="spin-grow secondary">
+        <span class="wm-h-vh">Abfrage läuft...</span>
+    </div>
+    <span id="dss-address-modal-submit-text">Speichern</span>
+</button>
+                    </div>
+            </form>
+        </div>
+    </div>
+</div>
+</div>
+</body>
+
+</html>

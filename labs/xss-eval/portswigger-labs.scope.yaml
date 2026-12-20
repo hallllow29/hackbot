@@ -1,6 +1,6 @@
 # Scope for the xss-agent evaluation on PortSwigger Web Security Academy labs (your own lab instances).
 # Activate only while evaluating:  cp labs/xss-eval/portswigger-labs.scope.yaml scopes/ && bin/program use portswigger-labs
-program: "PortSwigger Academy labs (xss-agent eval)"
+program: "PortSwigger Academy labs (agent evals: xss, rce, access-control, ssrf)"
 policy_url: "https://portswigger.net/web-security"
 in_scope:
   - "*.web-security-academy.net"

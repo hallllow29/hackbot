@@ -29,3 +29,47 @@
 ## nuclei (targeted, never full runs)
 `nuclei -u https://host -id CVE-2023-XXXX -rl 2 -c 1 -proxy http://$CAIDO_PROXY -H "$HACKBOT_BB_HEADER"`
 or `-tags <product> -severity critical,high` on ONE host. Never the full template set.
+
+## Version fingerprints (read the version with ONE normal request, then `bin/rce-gadgets cve <product> --version V`)
+| product | where the version shows |
+|---|---|
+| Jenkins | `X-Jenkins` header on any page; `/login` footer |
+| Confluence | `<meta name="ajs-version-number">`; footer "Powered by Atlassian Confluence x.y" |
+| Jira | `<meta name="ajs-version-number">`, `/rest/api/2/serverInfo` |
+| GitLab | `/help` (logged in), `/assets/webpack/manifest.json` hashes, `/api/v4/version` (auth) |
+| Spring Boot | `/actuator/info`, whitelabel error page = Spring; `X-Application-Context` (old) |
+| Tomcat | default error page footer `Apache Tomcat/9.0.x`; `/docs/` |
+| WebLogic | `/console/login/LoginForm.jsp` footer; T3 banner on 7001 |
+| Apache httpd / nginx / IIS | `Server` header; error pages |
+| PHP | `X-Powered-By: PHP/8.x`; phpinfo exposures |
+| Laravel | `laravel_session` cookie; Ignition error page (APP_DEBUG) shows Laravel + PHP versions |
+| Drupal | `X-Generator: Drupal N`; `/CHANGELOG.txt` (≤7) |
+| WordPress | `<meta name="generator">`, `/wp-json/` namespaces, plugin `readme.txt` "Stable tag" |
+| Magento | `/magento_version` (2.x) |
+| Liferay | `Liferay-Portal` header |
+| Solr | `/solr/admin/info/system?wt=json` (if open) |
+| Elasticsearch / Kibana | `GET /` JSON `version.number`; Kibana `kbn-version` header |
+| Grafana | `/api/health` → `version` |
+| SonarQube | `/api/server/version` |
+| Nexus | `Server: Nexus/x` header |
+| TeamCity | `/login.html` footer, `/app/rest/server` |
+| Citrix NetScaler | `/vpn/index.html` + `?v=<hash>` on static files → version tables (public) |
+| Fortinet FortiOS | `/remote/login` + static asset hashes |
+| Ivanti Connect Secure | `/dana-na/` paths; `/dana-na/nc/nc_gina_ver.txt` |
+| Exchange | `/owa/auth/x.js` build number, `X-OWA-Version` header |
+| Telerik UI | `Telerik.Web.UI.WebResource.axd`; JS `Telerik.Web.UI` version in resources |
+| Next.js | `/_next/` assets, `x-powered-by: Next.js`; App Router = `/_next/static/chunks/app/` |
+| Struts | `.action`/`.do` URLs, `struts` in errors |
+| ColdFusion | `/CFIDE/administrator/`, `/cf_scripts/scripts/ajax/package/cfajax.js` |
+| Craft CMS | `X-Powered-By: Craft CMS`; `/index.php?p=admin` |
+Version ranges are in the advisory — quote the advisory URL in the report. "Version is in the vulnerable range" +
+"vulnerable endpoint reachable" is a valid report for many programs even without exploitation; say so honestly.
+
+## Workflow per product hit
+1. `bin/rce-gadgets cve <product> [--version V]` → KEV entries (exploited in the wild = top priority) + templates.
+2. Read the template file it prints (what does it send? DETECT / OOB / EXECUTES).
+3. DETECT/OOB: `bin/rce-gadgets nuclei <id> <url>` prints the scoped, proxied, rate-limited command → run it once.
+   EXECUTES: checkpoint first (the template runs a command such as `id` on the target).
+4. No template: read the advisory (WebSearch), find the vendor's own indicator (version endpoint, behaviour change),
+   test that only.
+5. Check every other host running the same product (recon `http.jsonl` tech) — staging boxes lag on patches.

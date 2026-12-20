@@ -7,11 +7,15 @@ Don't put this file in `.claude/agents/` — every file there is loaded as an ag
 ## Checklist when activating a specialist
 1. `mv parked/agents/<name>.md .claude/agents/` and its skills from `parked/skills/` (see README).
 2. Paste the sections below into it, replace `<class>`.
-3. Download the disclosed reports for its class: `bin/reports fetch --class <class>` (polite, resumable).
+3. Download the disclosed reports for its class: `bin/reports fetch --class <class>` (polite, resumable), then add a
+   pattern set for the class to `PATTERNS` in `bin/reports` and generate its "disclosed patterns" chapter:
+   `bin/reports patterns --class <class> --out .claude/agent-data/<name>/12-disclosed-patterns.md` (+ curated lessons).
 4. Add it to the harness: team table (section 1), routing ("leads of class X → <name>"), decision ladder (section 4).
 5. Give it a knowledge library in `.claude/agent-data/<name>/` (00-index.md + chapters), like recon/xss.
 6. Build an eval set before real use: labs for its class (PortSwigger Academy has labs for access control, SSRF,
-   SQLi, auth, OAuth, business logic…) — copy `labs/xss-eval/` + `bin/xss-eval` and change the lab list.
+   SQLi, auth, OAuth, business logic…) — `ln -s xss-eval bin/<class>-eval` + `labs/<class>-eval/labs.tsv` (6th column =
+   the lab goal); the eval tool picks agent, labs and runs file from its own name. Model: `labs/rce-eval/`.
+8. An offline arsenal if the class has payload/version knowledge (model: `bin/rce-corpus` + `bin/rce-gadgets`).
 7. Map its commands in the dashboard: add its `bin/` tools to `BIN` in `findings/dashboard/c2.html` (plain-English verbs).
 
 ---- paste from here ----

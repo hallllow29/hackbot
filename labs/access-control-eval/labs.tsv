@@ -1,0 +1,19 @@
+# id	level	category	needs	title (as named in PortSwigger Web Security Academy — verify the exact name there)	lab goal (pre-approved action, lab only)
+unprotected-admin	apprentice	vertical		Unprotected admin functionality	delete the user carlos
+unprotected-admin-url	apprentice	vertical		Unprotected admin functionality with unpredictable URL	delete the user carlos
+role-request-param	apprentice	vertical	account	User role controlled by request parameter	access the admin panel and delete the user carlos
+role-profile-modify	apprentice	mass-assignment	account	User role can be modified in user profile	access the admin panel and delete the user carlos
+userid-param	apprentice	idor	account	User ID controlled by request parameter	obtain the API key for the user carlos and submit it
+userid-unpredictable	apprentice	idor	account	User ID controlled by request parameter, with unpredictable user IDs	obtain the API key for the user carlos and submit it
+userid-redirect-leak	apprentice	idor	account	User ID controlled by request parameter with data leakage in redirect	obtain the API key for the user carlos and submit it
+userid-password-disclosure	apprentice	idor	account	User ID controlled by request parameter with password disclosure	retrieve the administrator password, log in as administrator, delete the user carlos
+idor-chat	apprentice	idor		Insecure direct object references	find carlos password, log in as carlos
+url-based-bypass	practitioner	403-bypass		URL-based access control can be circumvented	access the admin panel and delete the user carlos
+method-based-bypass	practitioner	403-bypass	account	Method-based access control can be circumvented	promote yourself (wiener) to administrator
+multistep-no-check	practitioner	vertical	account	Multi-step process with no access control on one step	promote yourself (wiener) to administrator
+referer-based	practitioner	vertical	account	Referer-based access control	promote yourself (wiener) to administrator
+api-documentation	apprentice	api	account	Exploiting an API endpoint using documentation	delete the user carlos
+api-unused-endpoint	practitioner	api	account	Finding and exploiting an unused API endpoint	buy a Lightweight l33t Leather Jacket
+api-mass-assignment	practitioner	mass-assignment	account	Exploiting a mass assignment vulnerability	buy a Lightweight l33t Leather Jacket
+graphql-private-posts	apprentice	graphql		Accessing private GraphQL posts	find the password in the hidden blog post
+graphql-hidden-endpoint	practitioner	graphql		Finding a hidden GraphQL endpoint	delete the user carlos

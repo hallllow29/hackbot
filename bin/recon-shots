@@ -3,7 +3,7 @@
  *
  * Screenshots every live web host of a recon run, for the C2 dashboard (bin/c2).
  *   input : findings/recon/<apex>/live.txt (or http.jsonl, or legacy findings/recon/<apex>.jsonl)
- *   output: findings/recon/<apex>/shots/<host>.jpg + shots/index.jsonl
+ *   output: findings/recon/<apex>/shots/<host>/<scheme>_<port>.jpg (one folder per subdomain) + shots/index.jsonl
  *           {url, final_url, status, title, shot, login, forms, server, ts, error}
  *
  * Safety (same rules as every hackbot tool):
@@ -39,7 +39,11 @@ const D = path.join(HERE, "findings", "recon", apex), OUT = path.join(D, "shots"
 const PROXY = process.env.CAIDO_PROXY;
 if (!PROXY) { console.error("recon-shots: CAIDO_PROXY is not set — target traffic never bypasses the proxy"); process.exit(3); }
 const RPS = Math.max(0.1, Math.min(parseFloat(process.env.HACKBOT_RPS || "1"), 2));
-const BB = process.env.HACKBOT_BB_HEADER || "";
+function bbForActive() {  // the BB header belongs to one program (HACKBOT_BB_HEADER_FOR): never send it while another is active
+  const want = process.env.HACKBOT_BB_HEADER_FOR || ""; if (!want) return true;
+  try { const l = fs.readFileSync(path.join(HERE, "scope.yaml"), "utf8").split("\n").find(x => x.startsWith("program:")); return !!l && l.includes(want); } catch (e) { return false; }
+}
+const BB = bbForActive() ? (process.env.HACKBOT_BB_HEADER || "") : "";
 const [BBK, ...BBV] = BB.split(":");
 
 // ---------- targets
@@ -81,7 +85,9 @@ const CHROME_ARGS = ["--disable-background-networking", "--disable-component-upd
   "--disable-features=AutofillServerCommunication,OptimizationHints,MediaRouter,Translate,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater"];
 // Chrome's own Google traffic (time sync, error-page suggestions) goes direct, not into the Caido history
 const BYPASS = ["*.google.com", "*.gstatic.com", "*.googleapis.com", "clients*.google.com"].filter(b => !apex.match(/(^|\.)(google|gstatic|googleapis)\.com$/)).join(",");
-const safe = u => { const x = new URL(u); return (x.hostname + (x.port ? "_" + x.port : "") + (x.protocol === "http:" ? "_http" : "")).replace(/[^a-z0-9._-]/gi, "_"); };
+// one folder per subdomain: shots/<host>/<scheme>_<port>.jpg
+const safe = u => { const x = new URL(u), s = x.protocol.replace(":", ""), cl = v => v.replace(/[^a-z0-9._-]/gi, "_");
+  return { dir: cl(x.hostname.toLowerCase()), file: cl(s + "_" + (x.port || (s === "http" ? "80" : "443"))) + ".jpg" }; };
 
 (async () => {
   const { chromium } = loadPlaywright();
@@ -135,9 +141,9 @@ const safe = u => { const x = new URL(u); return (x.hostname + (x.port ? "_" + x
         login: !!document.querySelector("input[type=password]"),
         forms: document.forms.length,
       })).catch(() => ({})));
-      const f = safe(u) + ".jpg";
-      await page.screenshot({ path: path.join(OUT, f), type: "jpeg", quality: 55, timeout: 10000 });
-      rec.shot = "shots/" + f;
+      const sf = safe(u); fs.mkdirSync(path.join(OUT, sf.dir), { recursive: true });
+      await page.screenshot({ path: path.join(OUT, sf.dir, sf.file), type: "jpeg", quality: 55, timeout: 10000 });
+      rec.shot = "shots/" + sf.dir + "/" + sf.file;
     } catch (e) { rec.error = String(e.message || e).split("\n")[0].slice(0, 200); }
     fs.appendFileSync(idxF, JSON.stringify(rec) + "\n");
     n++; if (n % 10 === 0) console.error(`[recon-shots] ${n}/${todo.length}`);

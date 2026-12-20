@@ -21,6 +21,16 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROXY = "http://" + os.environ.get("CAIDO_PROXY", "127.0.0.1:8080")
 RPS = float(os.environ.get("HACKBOT_RPS", "2") or 2)
 HDR = os.environ.get("HACKBOT_BB_HEADER", "")
+def _bb_for_active():
+    """the BB header belongs to one program (HACKBOT_BB_HEADER_FOR): never send it while another program is active"""
+    want = os.environ.get("HACKBOT_BB_HEADER_FOR", "")
+    if not want: return True
+    try:
+        for l in open(os.path.join(HERE, "scope.yaml"), errors="replace"):
+            if l.startswith("program:"): return want in l
+    except OSError: pass
+    return False
+if HDR and not _bb_for_active(): HDR = ""
 GUESS = ["q", "s", "search", "query", "keyword", "term", "name", "id", "lang", "redirect", "redirect_uri",
          "url", "next", "return", "returnUrl", "callback", "jsonp", "message", "msg", "error", "ref", "page",
          "view", "type", "title", "text", "email", "utm_source", "utm_campaign", "debug"]

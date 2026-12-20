@@ -1,0 +1,5 @@
+FROM docker.io/library/alpine:latest
+RUN apk add --no-cache python3 py3-jinja2 iputils && adduser -D -u 10001 lab
+COPY app.py /app/app.py
+USER lab
+CMD ["python3", "/app/app.py"]

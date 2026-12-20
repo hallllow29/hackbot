@@ -1,0 +1,12 @@
+# Scope for the local rce-agent practice target (labs/rce-local). Activate only while testing:
+#   cp labs/rce-local/rcelab.scope.yaml scopes/ && bin/program use rcelab
+program: "rce-local practice lab"
+policy_url: "labs/rce-local/app.py"
+in_scope:
+  - "rcelab.localtest.me"
+out_of_scope: []
+limits:
+  max_rps: 5
+  no_dos: true
+  destructive_actions: deny
+excluded_findings: []

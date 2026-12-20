@@ -1,0 +1,13 @@
+# Scope for the local ssrf-agent practice target (labs/ssrf-local). Activate only while testing:
+#   cp labs/ssrf-local/ssrflab.scope.yaml scopes/ && bin/program use ssrflab
+program: "ssrf-local practice lab"
+policy_url: "labs/ssrf-local/app.py"
+in_scope:
+  - "ssrflab.localtest.me"
+  - "canary.localtest.me"     # not a target: plays the hunter's own canary server (hits at /_hits)
+out_of_scope: []
+limits:
+  max_rps: 5
+  no_dos: true
+  destructive_actions: deny
+excluded_findings: []

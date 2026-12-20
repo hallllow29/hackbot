@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# rce-corpus — download / update the RCE research corpus that bin/rce-gadgets queries.
+#
+#   bin/rce-corpus            # first install (shallow sparse clones, GitHub only, ~15 MB)
+#   bin/rce-corpus --update   # git pull every source, then rebuild the index
+#   bin/rce-corpus --build    # rebuild the index only (no network)
+#
+# Contacts github.com only — never a target. Lives in .claude/agent-data/rce-agent/corpus/ (GITIGNORED:
+# some sources are unlicensed/GPL — local personal use, never committed).
+# Also indexes your local nuclei templates (~/nuclei-templates, kept fresh by `nuclei -ut`) — no download.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CORPUS="$ROOT/.claude/agent-data/rce-agent/corpus"
+SRC="$CORPUS/src"
+mkdir -p "$SRC"
+
+# name | repo | sparse paths separated by ';' (empty = whole repo)
+SOURCES=(
+  "patt|swisskyrepo/PayloadsAllTheThings|Command Injection;Server Side Template Injection;Insecure Deserialization;Upload Insecure Files;CVE Exploits;Server Side Include Injection;Java RMI;Prototype Pollution"
+  "kev|cisagov/kev-data|known_exploited_vulnerabilities.json"
+  "ysoserial|frohoff/ysoserial|README.md;src/main/java/ysoserial/payloads"
+  "ysoserial-net|pwntester/ysoserial.net|README.md"
+  "phpggc|ambionics/phpggc|README.md;gadgetchains"
+  "sstimap|vladko312/SSTImap|README.md;plugins"
+  "badsecrets|blacklanternsecurity/badsecrets|README.md"
+)
+
+mode="${1:-install}"
+fetch() {
+  local name repo sparse dir
+  IFS='|' read -r name repo sparse <<<"$1"
+  dir="$SRC/$name"
+  if [ -d "$dir/.git" ]; then
+    if [ "$mode" = "--update" ]; then echo "[*] update $name"; git -C "$dir" pull -q --depth 1 || echo "[!] pull failed: $name"; fi
+    return 0
+  fi
+  echo "[*] clone $repo -> $name"
+  if [ -n "$sparse" ]; then
+    local paths; IFS=';' read -r -a paths <<<"$sparse"
+    git clone -q --depth 1 --filter=blob:none --no-checkout "https://github.com/$repo" "$dir"
+    git -C "$dir" sparse-checkout set --no-cone "${paths[@]}"
+    git -C "$dir" checkout -q
+  else
+    git clone -q --depth 1 "https://github.com/$repo" "$dir"
+  fi
+}
+
+if [ "$mode" != "--build" ]; then
+  command -v git >/dev/null || { echo "git required" >&2; exit 1; }
+  for s in "${SOURCES[@]}"; do fetch "$s" || echo "[!] failed: ${s%%|*}"; done
+fi
+python3 "$ROOT/bin/rce-gadgets" build

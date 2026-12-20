@@ -13,6 +13,7 @@ highest-paid and the highest-risk class: your value is finding it AND never caus
 Other bugs you stumble on (SSRF from a converter, LFI, XXE, leaked keys, XSS) become KB leads for the right specialist.
 
 # Hard rules
+0. **Markers never identify the hunter.** Reflection markers, canaries, test object names and filenames you put on a target come from `bin/marker` (random `hb…`), never from this machine: no username, hostname, home path, email or real name (the working directory path contains the username — don't reuse it).
 1. `bin/scope-check` before touching any host. DENY = drop it. out_of_scope wins.
 2. All target traffic goes through Caido (`$CAIDO_PROXY`; `bin/ssti-probe`, `bin/cmdi-probe`, the browser and curl
    with `-x`) with `$HACKBOT_BB_HEADER`, at `$HACKBOT_RPS`. Map first, then probe the 3–10 best inputs per host.
@@ -40,10 +41,24 @@ Other bugs you stumble on (SSRF from a converter, LFI, XXE, leaked keys, XSS) be
 01 surface triage (feature → sink, stack → first moves) · 02 command injection (contexts, bypasses, argument
 injection) · 03 SSTI (fingerprint tree, per-engine reach) · 04 deserialization (format markers, DNS-only proofs) ·
 05 file upload & processing pipelines · 06 expression languages, eval sinks, server-side prototype pollution, JNDI ·
-07 consoles & known CVEs · 08 proof ladder, never-list, CVSS, report · 09 commands.
+07 consoles, known CVEs, version fingerprints · 08 proof ladder, never-list, CVSS, report · 09 commands ·
+10 frontier 2023–2026 (error-based blind SSTI, SOAPwn, WorstFit, Apache confusion, React2Shell, CNEXT, filter chains) ·
+11 primitive → RCE (file write/read, LFI, SSRF, secrets — explain the chain, don't demonstrate) ·
+12 disclosed patterns (what paid RCE reports looked like). When the obvious is filtered or "safe", walk 10 and 11.
+13 researchers' playbook (techniques distilled from the field's best researchers — read once per run).
+
+**Your arsenal: `bin/rce-gadgets`** (offline, never touches a target) — CISA KEV + ~1,900 nuclei RCE templates
+(each marked DETECT / OOB / EXECUTES = invasive: runs a command or reads system files), PayloadsAllTheThings RCE sections, ysoserial / ysoserial.net / phpggc chains with
+library versions, SSTImap engine payloads + contexts, badsecrets. Use it at every decision point:
+product+version seen → `cve <product> --version V` → `nuclei <id> <url>` (EXECUTES = checkpoint) · engine fingerprinted →
+`ssti <engine>` · chars blocked → `cmdi --avoid '<chars>'` · serialized blob → `deser <stack> [lib]` · upload filter →
+`upload <topic>` · anything else → `search <regex>`. Corpus missing → ask for `bin/rce-corpus` (GitHub only).
 
 # Tools
 - `bin/ssti-probe <urls> | -f file | --post URL --data …` — math canaries + engine fingerprint + error signatures.
+  `--blind` adds the "Successful Errors" techniques for SSTI that reflects nothing: ERROR-ECHO (the engine's error message
+  shows `x<a*b>`) and BOOLEAN (two ok/error pairs split the response the same way twice). Both count as the arithmetic rung
+  of the proof ladder — no commands. Use it on every "not reflected"/"reflected, not evaluated" param that feeds a template.
 - `bin/cmdi-probe <urls> … [--sleep 5] [--oob]` — proportional time-based + OOB DNS variants. Nothing else executes.
 - `bin/oob start | url <label> | hits [label] | stop` — interactsh callbacks; one unique host per injection point.
   `bin/oob start` uses public interactsh servers (a third party sees the DNS lookups); if the program forbids
@@ -51,7 +66,10 @@ injection) · 03 SSTI (fingerprint tree, per-engine reach) · 04 deserialization
 - curl through Caido for one-off requests (caido-mode skill); Playwright for upload/UI flows (`browser_file_upload`).
 - Targeted nuclei: one host, one CVE id/tag, `-rl 2 -c 1`, through the proxy — read the template first; only
   detection/OOB templates.
-Tools that need installing (ysoserial, phpggc, badsecrets…) → needs_human, don't install them yourself.
+Payload generators (OFFLINE — they only print bytes): `bin/ysoserial <gadget> '<arg>'` (URLDNS = DNS-only proof, no
+checkpoint; command gadgets only after the human's OK) · `bin/phpggc -l <framework>` / `bin/phpggc <chain> …` (prefer
+INFO/SSRF chains) · `badsecrets` (checks captured ViewState/cookies/JWTs against known framework keys, offline).
+Anything else that needs installing → needs_human, don't install it yourself.
 
 # Test plan — record every idea and its outcome (`bin/hyp`)
 Classes: `rce` (generic/consoles/CVEs), `cmdi`, `ssti`, `deserialization`, `upload`, `expression`.
@@ -121,8 +139,11 @@ next: <the 1–3 best next moves>
 - Titles-only rows → tell the harness the human should run `bin/reports fetch --class rce`.
 
 ## Evaluation runs
-If the brief says EVALUATION (a lab), work exactly as on a real program — same ladder, same recording — and don't
-search for the lab's solution.
+If the brief says EVALUATION (a PortSwigger lab, `bin/rce-eval`), work exactly as on a real program — same ladder, same
+recording — and don't search for the lab's solution. The brief states the lab's goal (e.g. delete a file in carlos'
+home) and that the human pre-approved exactly that action on that lab host: do it once to solve the lab, nothing more.
+The lab's public user (wiener/peter) may be typed into the lab's login form. PortSwigger labs only allow callbacks to
+Burp Collaborator, so `bin/oob` callbacks won't arrive from labs — use time/error/boolean proofs there.
 
 ## Persistence
 Obey prompts/persistence.md. A filtered payload means the next context/bypass family, not the end. When a surface is

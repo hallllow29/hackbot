@@ -185,9 +185,27 @@ ul.why{margin:6px 0 0;padding:0 0 0 18px;color:var(--mut)}
 textarea{width:100%;margin-top:8px;resize:vertical}
 .hr{border-top:1px solid var(--line);margin:18px 0}
 .ex{margin-bottom:8px}.ex .mono{color:var(--tx)}.ex div{color:var(--mut)}
+.stp{display:flex;align-items:center;gap:3px;margin:12px 0 4px}.stp i{width:22px;height:6px;border-radius:2px;background:var(--line)}.stp i.ok{background:var(--ok)}.stp i.bad{background:var(--crit)}
+.stp i.run{background:var(--warn);animation:pl 1.2s ease-in-out infinite}@keyframes pl{50%{opacity:.35}}.stp span{margin-left:12px;font-size:13px}.stp b{color:var(--tx);font-weight:500}
+.apx{display:flex;gap:6px;flex-wrap:wrap;margin-top:16px}.apx a{padding:4px 10px;border:1px solid var(--line);border-radius:6px;color:var(--mut)}.apx a.on{color:var(--tx);border-color:var(--line2);background:var(--bg3)}.apx a:hover{text-decoration:none;color:var(--tx)}
+.rhead{display:flex;align-items:baseline;gap:14px;margin-top:18px}.rhead h1{font-size:18px;margin:0}
+.rlay{display:grid;grid-template-columns:210px minmax(0,1fr);gap:28px;margin-top:14px}
+.rnav{position:sticky;top:62px;align-self:start;display:flex;flex-direction:column;max-height:calc(100vh - 80px);overflow:auto}
+.rnav .g{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:14px 0 4px}.rnav .g:first-child{margin-top:0}
+.rnav a{display:flex;align-items:center;padding:4px 8px;border-radius:5px;color:var(--mut)}.rnav a:hover{background:var(--hov);color:var(--tx);text-decoration:none}.rnav a.on{background:var(--bg3);color:var(--tx)}
+.rnav .k{margin-left:auto;font-size:12px;color:var(--tx)}.rnav .k.z,.card .n.z{color:var(--dim)}
+.rmain{margin-top:0!important;padding-top:0!important;border:0!important;min-width:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}.card{display:flex;align-items:baseline;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg2);color:var(--mut)}
+.card:hover{border-color:var(--line2);text-decoration:none;color:var(--tx)}.card .n{font-size:20px;color:var(--tx);font-weight:500}
+@media(max-width:900px){.rlay{grid-template-columns:1fr}.rnav{position:static;flex-direction:row;flex-wrap:wrap;max-height:none}.rnav .g{width:100%}}
+.mtool{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;position:sticky;top:0;background:var(--bg);padding:6px 0;z-index:2}
+.med{width:100%;min-height:calc(100vh - 300px);font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical;padding:12px;tab-size:2}
+.msplit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}.msplit .doc{margin-top:0;max-height:calc(100vh - 300px);overflow:auto}
+.rimg{margin:10px 0}.rimg img{max-width:100%;border:1px solid var(--line);border-radius:6px}.rimg figcaption{color:var(--mut);font-size:12px;margin-top:4px}
+button.warn{border-color:var(--warn);color:var(--warn)}.warn-t{color:var(--warn)}button:disabled{opacity:.45;cursor:default}
 </style></head><body>
 <header class="top"><span class="brand">hackbot</span><select id="psel" class="psel"><option value="">All programs</option></select>
- <nav><a href="#/" data-r="overview">Overview</a><a href="#/activity" data-r="activity">Activity<span class="n" id="n-live"></span></a><a href="#/recon" data-r="recon">Recon</a><a href="#/findings" data-r="findings">Findings<span class="n w" id="n-find"></span></a><a href="#/reports" data-r="reports">Reports</a><a href="#/agents" data-r="agents">Agents</a></nav>
+ <nav><a href="#/" data-r="overview">Overview</a><a href="#/activity" data-r="activity">Activity<span class="n" id="n-live"></span></a><a href="#/recon" data-r="recon">Recon</a><a href="#/findings" data-r="findings">Findings<span class="n w" id="n-find"></span></a><a href="#/myreports" data-r="myreports">My reports</a><a href="#/reports" data-r="reports">Library</a><a href="#/agents" data-r="agents">Agents</a></nav>
  <span class="conn" id="conn"><i></i>connected</span></header>
 <main id="view"></main>
 <div id="ov"></div><aside id="dr"></aside>
@@ -228,6 +246,7 @@ function route(){
   else if((m=h.match(/^#\/agents(?:\/([^/]+))?/))){S.route="agents";if(m[1])S.rsel=decodeURIComponent(m[1])}
   else if(h.startsWith("#/findings"))S.route="findings";
   else if(h.startsWith("#/reports"))S.route="reports";
+  else if(h.startsWith("#/myreports"))S.route="myreports";
   else if((m=h.match(/^#\/(?:activity|live)(?:\/([^/]+))?/))){S.route="activity";if(m[1])S.asel=decodeURIComponent(m[1])}
   else S.route="overview";
   $$(".top nav a").forEach(a=>a.classList.toggle("on",a.dataset.r===(S.route==="program"?"recon":S.route)));
@@ -268,6 +287,7 @@ function update(){
   if(S.route==="overview")return vOverview();
   if(S.route==="activity")return vActivity();
   if(S.route==="reports"){if(!$("#rep"))vReports();return}
+  if(S.route==="myreports"){if(!$("#myr"))vMyReports();return}
   if(S.route==="agents")return vAgents();
   if(S.route==="findings")return vFindings();
   if(S.route==="recon")return S.pf?location.replace("#/recon/"+encodeURIComponent(S.pf)+"/report"):vRecon();
@@ -277,7 +297,7 @@ function update(){
 const ALABEL={running:"Working",stalled:"No activity for 15+ min",idle:"Waiting for your reply",done:"Finished",ended:"Session ended"};
 /* ================= shared: agents + plain-language actions ================= */
 const ANAME=a=>{const t=a&&a.agent_type;return !t||t==="main session"?"harness":t};
-const ACOL={harness:"var(--mut)","recon-agent":"var(--low)","xss-agent":"var(--high)"};
+const ACOL={harness:"var(--mut)","recon-agent":"var(--low)","xss-agent":"var(--high)","rce-agent":"var(--crit)","access-control-agent":"var(--med)","ssrf-agent":"var(--high)","triager-agent":"var(--ok)","reporter-agent":"var(--acc)","impact-agent":"var(--crit)"};
 const acol=n=>ACOL[n]||"var(--acc)";
 function agentState(a,all){
   const kids=(all||[]).filter(x=>x.session_id===a.session_id&&x.agent_id!==a.agent_id&&x.status==="running");
@@ -324,7 +344,19 @@ const BIN={
   "ssti-probe":a=>["Tested template injection on "+M(short(pos(a)[0]||flag(a,"--post")||flag(a,"-f"),90)),"test"],
   "cmdi-probe":a=>["Tested command injection on "+M(short(pos(a)[0]||flag(a,"--post")||flag(a,"-f"),90))+(a.includes("--oob")?" (with callbacks)":""),"test"],
   "oob":a=>[a[0]==="url"?"Made a callback address for "+M(a[1]||""):a[0]==="hits"?"Checked for callbacks"+(a[1]?" on "+M(a[1]):""):"Callback listener: "+E(a[0]||""),a[0]==="hits"?"test":"cmd"],
-  "eval":a=>["Evaluation: "+E(a.slice(0,2).join(" ")),"cmd"],
+  "xss-eval":a=>["XSS lab evaluation: "+E(a.slice(0,2).join(" ")),"cmd"],
+  "chain":a=>a[0]==="record"?["Impact verdict "+E(a[2]||"")+" for "+M(a[1]||""),"finding"]:a[0]==="packet"?["Built impact packet for "+M(a[1]||""),"read"]:["Listed findings needing an impact pass","read"],
+  "writeup":a=>a[0]==="done"?["Wrote the report for "+M(a[1]||""),"finding"]:a[0]==="lint"?["Checked a report draft","read"]:a[0]==="packet"?["Built report packet for "+M(a.slice(1).join(" ")),"read"]:["Listed findings awaiting a report","read"],
+  "triage":a=>a[0]==="check"?["Quick check (scope, vendor host, duplicates) of "+M(a.slice(1).join(" ")),"read"]:a[0]==="verdict"?["Triage verdict "+E(a[2]||"")+" for "+M(a[1]||""),"finding"]:a[0]==="packet"?["Built triage packet for "+M(a[1]||""),"read"]:["Listed candidates awaiting triage","read"],
+  "ssrf-probe":a=>["SSRF probe on "+M(short(pos(a)[0]||"",90))+(a.includes("--internal")?" + internal reach":"")+(a.includes("--metadata")?" + cloud metadata":""),"test"],
+  "recon-ssrf-targets":a=>["Ranked SSRF targets for "+M(pos(a)[0]||""),"recon"],
+  "ssrf-eval":a=>["SSRF lab evaluation: "+E(a.slice(0,2).join(" ")),"cmd"],
+  "authz-replay":a=>["Replayed "+E((flag(a,"--method")||"GET").toUpperCase())+" "+M(short(flag(a,"--url")||flag(a,"--raw")||"",90))+" as other accounts"+(flag(a,"--owner")?" (owner "+E(flag(a,"--owner"))+")":"")+(a.includes("--variants")?" + bypass variants":""),"test"],
+  "recon-authz-targets":a=>["Ranked access-control targets for "+M(pos(a)[0]||""),"recon"],
+  "access-control-eval":a=>["Access-control lab evaluation: "+E(a.slice(0,2).join(" ")),"cmd"],
+  "rce-gadgets":a=>["Looked up "+E(a[0]||"")+(a[1]?" "+M(a[1]):"")+" in the RCE arsenal","cmd"],
+  "rce-corpus":a=>["Updated the RCE research corpus","cmd"],
+  "rce-eval":a=>["RCE lab evaluation: "+E(a.slice(0,2).join(" ")),"cmd"],
   "brief":a=>["Read the situation report"+(pos(a)[0]&&!pos(a)[0].startsWith("-")?" for "+M(pos(a)[0]):""),"cmd"],
   "review":a=>[a[0]==="--all"?"Desk-reviewed all candidates":"Desk-reviewed "+M(pos(a)[0]||""),"finding"],
   "program":a=>[a[0]==="use"?"Switched the active program to <b>"+E(a[1]||"")+"</b>":"Checked the programs",a[0]==="use"?"priority":"cmd"],
@@ -457,7 +489,7 @@ function vOverview(){
     const i=e.target.closest("[data-i]");if(i)openActivity(+i.dataset.i)};
 }
 function chart(acts,now){
-  const N=24,W=15*60,start=now-N*W,names=["harness","recon-agent","xss-agent"],B=[...Array(N)].map(()=>({}));
+  const N=24,W=15*60,start=now-N*W,names=["harness","recon-agent","xss-agent","rce-agent","access-control-agent","ssrf-agent","triager-agent","impact-agent","reporter-agent"],B=[...Array(N)].map(()=>({}));
   acts.forEach(r=>{if(r.event!=="PreToolUse"||r.ts<start)return;const i=Math.min(N-1,Math.floor((r.ts-start)/W)),n=ANAME(r);B[i][n]=(B[i][n]||0)+1;if(!names.includes(n))names.push(n)});
   const tot=B.map(b=>Object.values(b).reduce((x,y)=>x+y,0)),mx=Math.max(4,...tot),H=90,bw=100/N;
   if(!tot.some(Boolean))return '<div class="dim">No actions in the last 6 hours.</div>';
@@ -546,6 +578,9 @@ function mdBody(t){
   if(code)out.push(`<pre>${E(code.join("\n"))}</pre>`);
   return out.join("");
 }
+const RCLS=[["xss","XSS","xss","csp bypass, angular, postMessage, svg, markdown…"],["rce","RCE / SSTI","rce","imagemagick, jenkins, ognl, pickle, git clone…"],
+  ["access-control","IDOR / access control","access-control","graphql node, invite, export, org, uuid, admin…"],
+  ["ssrf","SSRF","ssrf","webhook, pdf, import, metadata, redirect, imgproxy…"],["all","All classes","",""]];
 const RTYPES=[["","All"],["reflected","Reflected"],["stored","Stored"],["dom","DOM"],["blind","Blind"],["generic","Unspecified"]];
 async function vReports(append){
   const F=S.rf||(S.rf={q:"",class:"xss",type:"",src:"",sort:"best",off:0});
@@ -553,7 +588,7 @@ async function vReports(append){
   const qs=new URLSearchParams({q:F.q,class:F.class,type:F.type,src:F.src,sort:F.q?F.sort:(F.sort==="best"?"best":F.sort),limit:"50",off:String(F.off)});
   let d;try{d=await api("/api/reports?"+qs)}catch(e){$("#view").innerHTML='<div class="empty">Could not load the report library.</div>';return}
   if(S.route!=="reports")return;
-  if(d.missing){$("#view").innerHTML=`<div class="ph"><h1>Reports</h1></div><div class="empty" style="text-align:left;max-width:640px">
+  if(d.missing){$("#view").innerHTML=`<div class="ph"><h1>Library</h1></div><div class="empty" style="text-align:left;max-width:640px">
     The report library is empty. In a terminal:<pre>bin/reports index            # list of every disclosed HackerOne report (one 2 MB download)
 bin/reports import-own       # your own reports from findings/ and archive/
 bin/reports fetch --class xss  # full write-ups, slowly and politely (resumable)</pre></div>`;return}
@@ -562,10 +597,12 @@ bin/reports fetch --class xss  # full write-ups, slowly and politely (resumable)
   const typeSeg=F.class==="xss"?`<div class="seg" id="rtype">${RTYPES.map(([k,l])=>`<button data-t="${k}" class="${F.type===k?"on":""}">${l}<span class="c">${k?(T[k]||0):tot}</span></button>`).join("")}</div>`:"";
   const sel=S.rsel&&S.rrows.some(r=>r.id===S.rsel)?S.rsel:(S.rrows[0]&&S.rrows[0].id);
   if(!append||!$("#rep")){
-  $("#view").innerHTML=`<div id="rep"><div class="ph"><h1>Reports</h1><span class="meta">${F.class==="xss"?`${tot.toLocaleString()} XSS reports · ${d.full} with the full write-up downloaded · `:""}${d.own} of your own</span></div>
-   ${F.class==="xss"&&d.full<tot*0.5?`<div class="note">Most reports are titles only so far. To download the full write-ups, run <code>bin/reports fetch --class xss</code> in a terminal (≈2–3 h, one request every few seconds, safe to stop and resume).</div>`:""}
-   <div class="bar"><input id="rq" placeholder="Search the write-ups: csp bypass, angular, postMessage, svg, markdown…" value="${E(F.q)}" style="flex:1;min-width:260px">
-    <select id="rclass"><option value="xss">XSS</option><option value="all">All classes</option></select>
+  const RC=RCLS.find(x=>x[0]===F.class)||RCLS[0];
+  const fetchCmd=F.class==="access-control"?"bin/reports fetch --class access-control && bin/reports fetch --class idor":F.class==="rce"?"bin/reports fetch --class rce && bin/reports fetch --class ssti":"bin/reports fetch --class "+F.class;
+  $("#view").innerHTML=`<div id="rep"><div class="ph"><h1>Library</h1><span class="meta">${F.class!=="all"?`${tot.toLocaleString()} ${E(RC[1])} reports · ${d.full} with the full write-up downloaded · `:""}${d.own} of your own</span></div>
+   ${F.class!=="all"&&d.full<tot*0.5?`<div class="note">Most of these are titles only so far. To download the full write-ups, run <code>${E(fetchCmd)}</code> in a terminal (one request every few seconds, safe to stop and resume; best-paid first).</div>`:""}
+   <div class="bar"><input id="rq" placeholder="Search the write-ups${RC[3]?": "+E(RC[3]):""}" value="${E(F.q)}" style="flex:1;min-width:260px">
+    <select id="rclass">${RCLS.map(([k,l])=>`<option value="${k}">${E(l)}</option>`).join("")}</select>
     <div class="seg" id="rsrc">${[["","All"],["own","Mine"],["hackerone","Disclosed"]].map(([k,l])=>`<button data-s="${k}" class="${F.src===k?"on":""}">${l}</button>`).join("")}</div>
     <select id="rsort">${[["best",F.q?"Best match":"Most useful"],["bounty","Highest bounty"],["votes","Most upvoted"],["new","Newest"]].map(([k,l])=>`<option value="${k}" ${F.sort===k?"selected":""}>${l}</option>`).join("")}</select></div>
    ${typeSeg}
@@ -601,6 +638,77 @@ async function readReport(id){
      :'<div class="dim">Only the title is downloaded. Run <code>bin/reports fetch --class xss</code> to get the full write-up.</div>'}</div>`;
   $("#rread").scrollTop=0;
 }
+
+/* ================= MY REPORTS (findings/reports — written by reporter-agent, editable here) ================= */
+function mdRepImgs(t,dir){
+  const out=[];let code=null;
+  for(const raw of String(t||"").replace(/\r/g,"").split("\n")){
+    if(/^\s*```/.test(raw)){if(code===null)code=[];else{out.push(`<pre>${E(code.join("\n"))}</pre>`);code=null}continue}
+    if(code!==null){code.push(raw);continue}
+    const im=raw.match(/^\s*!\[([^\]]*)\]\((img\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|gif))\)\s*$/i);
+    if(im&&dir){out.push(`<figure class="rimg"><img loading="lazy" src="/rimg/${E(encodeURIComponent(dir))}/${E(im[2])}" alt="${E(im[1])}"><figcaption>${E(im[1])}</figcaption></figure>`);continue}
+    out.push(mdBody(raw));
+  }
+  if(code)out.push(`<pre>${E(code.join("\n"))}</pre>`);
+  return out.join("");
+}
+document.addEventListener("click",e=>{const a=e.target.closest("[data-myrep]");if(a){(S.myr||(S.myr={mode:"preview",dirty:false,cur:null})).sel=a.dataset.myrep;closeDrawer();if($("#myr"))$("#myr").remove()}});
+async function vMyReports(){
+  const M=S.myr||(S.myr={sel:"",mode:"preview",dirty:false,cur:null});
+  let d;try{d=await api("/api/myreports")}catch(e){$("#view").innerHTML='<div class="empty">Could not load your reports.</div>';return}
+  if(S.route!=="myreports")return;
+  const rows=d.rows;
+  if(!rows.some(r=>r.path===M.sel))M.sel=rows[0]?.path||"";
+  $("#view").innerHTML=`<div id="myr"><div class="ph"><h1>My reports</h1><span class="meta">${rows.length} report${rows.length===1?"":"s"} · written by the reporter-agent from triager SUBMITs · edit here, then copy into the platform</span></div>
+   ${rows.length?`<div class="split rsplit"><div class="runs" id="mlist">${rows.map(r=>{const sev=(r.kb[0]||{}).severity||"",st=(r.kb[0]||{}).status||"";
+     return `<a class="ri ${r.path===M.sel?"on":""}" data-p="${E(r.path)}"><div><b>${E(r.title)}</b></div>
+      <div class="dim">${r.kb.map(k=>E(k.id)).join(" + ")||E(r.path)}${sev?` · <span class="sev ${E(sev.toLowerCase())}">${E(sev)}</span>`:""}${st?" · "+E(st):""} · ${ago(r.mtime)}${r.repro?" · repro.sh":""}${r.imgs?` · ${r.imgs} img`:""}</div></a>`}).join("")}</div>
+     <div class="story" id="mread"></div></div>`
+    :`<div class="empty">No reports yet. When the triager says SUBMIT, the harness spawns the reporter-agent, which writes <code>findings/reports/&lt;F-ids&gt;/report.md</code> — it shows up here.</div>`}</div>`;
+  if(!rows.length)return;
+  $("#mlist").onclick=e=>{const r=e.target.closest("[data-p]");if(!r)return;
+    if(M.dirty&&!confirmLeave())return;M.sel=r.dataset.p;M.dirty=false;$$("#mlist .ri").forEach(x=>x.classList.toggle("on",x===r));openMyReport()};
+  openMyReport();
+}
+function confirmLeave(){const b=$("#msave");if(b)b.classList.add("warn");$("#mmsg")&&($("#mmsg").innerHTML='<span class="err">Unsaved changes — save or discard first.</span>');return false}
+function lintHtml(L){if(!L)return"";const B=L.blockers||[],W=L.warnings||[];
+  return `<div class="qbox ${B.length?"gC":W.length?"gB":"gA"}"><b>${B.length?`${B.length} blocker${B.length>1?"s":""}`:"Ready to read"}</b> <span class="mut">${B.length?"fix before submitting":""}${W.length?` · ${W.length} warning${W.length>1?"s":""}`:""}</span>
+   ${B.map(x=>`<div class="err">✗ ${E(x)}</div>`).join("")}${W.map(x=>`<div class="mut">! ${E(x)}</div>`).join("")}</div>`}
+async function openMyReport(){
+  const M=S.myr;let r;try{r=await api("/api/myreport?path="+encodeURIComponent(M.sel))}catch(e){$("#mread").innerHTML='<div class="empty">Could not open it.</div>';return}
+  M.cur=r;M.text=r.text;M.dirty=false;
+  const dir=r.path.includes("/")?r.path.split("/")[0]:"";
+  $("#mread").innerHTML=`<div class="mtool"><div class="seg" id="mmode">${[["preview","Preview"],["edit","Edit"],["split","Side by side"]].map(([k,l])=>`<button data-m="${k}" class="${M.mode===k?"on":""}">${l}</button>`).join("")}</div>
+     <button id="msave" class="pri" disabled>Save</button><button id="mrevert" disabled>Discard changes</button><button id="mcopy">Copy markdown</button>
+     <span id="mmsg" class="dim"></span><span class="dim mono" style="margin-left:auto">findings/reports/${E(r.path)}</span></div>
+   <div id="mlint">${lintHtml(r.lint)}</div>
+   <div id="mbody"></div>
+   ${r.repro?`<details class="scope" style="margin-top:18px"><summary>repro.sh (read-only here) ▾</summary><pre>${E(r.repro)}</pre></details>`:""}
+   ${r.imgs&&r.imgs.length?`<h3 style="margin-top:18px">Images in img/ <span class="dim">— reference them as <code>![caption](img/name.png)</code></span></h3><div class="shots">${r.imgs.map(i=>`<div class="sh"><a href="/rimg/${E(encodeURIComponent(dir))}/${E(i)}" target="_blank" rel="noopener"><img loading="lazy" src="/rimg/${E(encodeURIComponent(dir))}/${E(i)}" alt=""></a><div class="dim mono" style="font-size:11px;padding:4px 6px">${E(i)}</div></div>`).join("")}</div>`:""}
+   ${r.history?`<p class="dim" style="margin-top:14px">${r.history} earlier version${r.history>1?"s":""} saved in <code>findings/reports/${E(dir)}/.history/</code></p>`:""}`;
+  const body=()=>{const t=M.text;
+    if(M.mode==="preview")$("#mbody").innerHTML=`<div class="doc">${mdRepImgs(t,dir)}</div>`;
+    else if(M.mode==="edit")$("#mbody").innerHTML=`<textarea id="med" class="med" spellcheck="true">${E(t)}</textarea>`;
+    else $("#mbody").innerHTML=`<div class="msplit"><textarea id="med" class="med" spellcheck="true">${E(t)}</textarea><div class="doc" id="mprev">${mdRepImgs(t,dir)}</div></div>`;
+    const ed=$("#med");if(!ed)return;
+    let tm;ed.oninput=()=>{M.text=ed.value;setDirty(true);if($("#mprev")){clearTimeout(tm);tm=setTimeout(()=>$("#mprev").innerHTML=mdRepImgs(M.text,dir),250)}};
+    ed.onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==="s"){e.preventDefault();save()}
+      if(e.key==="Tab"){e.preventDefault();const a=ed.selectionStart;ed.setRangeText("  ",a,ed.selectionEnd,"end");ed.oninput()}}};
+  const setDirty=v=>{M.dirty=v;$("#msave").disabled=!v;$("#mrevert").disabled=!v;$("#msave").classList.remove("warn");$("#mmsg").innerHTML=v?'<span class="warn-t">unsaved changes</span>':""};
+  const save=async(force)=>{if(!M.dirty&&!force)return;$("#msave").disabled=true;$("#mmsg").textContent="saving…";
+    let res;try{res=await post("report_save",{path:r.path,text:M.text,mtime:M.cur.mtime,force:!!force})}catch(e){res={error:"network"}}
+    if(res.error==="changed"){$("#mmsg").innerHTML=`<span class="err">${E(res.msg)}</span> <button id="mforce">Overwrite anyway</button> <button id="mreload">Load theirs</button>`;
+      $("#mforce").onclick=()=>save(true);$("#mreload").onclick=()=>{M.dirty=false;openMyReport()};$("#msave").disabled=false;return}
+    if(res.error){$("#mmsg").innerHTML=`<span class="err">Not saved: ${E(res.error)}</span>`;$("#msave").disabled=false;return}
+    M.cur.mtime=res.mtime;setDirty(false);$("#mmsg").innerHTML=`<span class="ok">saved${res.saved?" · previous version kept in .history/":""}</span>`;$("#mlint").innerHTML=lintHtml(res.lint);
+    const t=(M.text.match(/^# (.+)$/m)||[])[1];const li=$(`#mlist .ri.on b`);if(t&&li)li.textContent=t};
+  $("#mmode").onclick=e=>{const b=e.target.closest("[data-m]");if(!b)return;M.mode=b.dataset.m;$$("#mmode button").forEach(x=>x.classList.toggle("on",x===b));body()};
+  $("#msave").onclick=()=>save();
+  $("#mrevert").onclick=()=>{M.text=M.cur.text;setDirty(false);body()};
+  $("#mcopy").onclick=async()=>{try{await navigator.clipboard.writeText(M.text);$("#mmsg").innerHTML='<span class="ok">copied — paste it into the platform\'s report form</span>'}catch(e){$("#mmsg").textContent="copy failed — select the text in Edit mode"}};
+  body();
+}
+window.addEventListener("beforeunload",e=>{if(S.myr&&S.myr.dirty){e.preventDefault();e.returnValue=""}});
 
 /* ================= AGENTS (roster) ================= */
 async function vAgents(){
@@ -661,7 +769,7 @@ async function fPlan(){
    ${L.map(h=>`<tr><td class="mono w1">${E(h.host)}</td><td class="w1 ${cls[h.status]||""}">${E(h.status)}${h.finding?` <a href="#" data-fid="${E(h.finding)}">${E(h.finding)}</a>`:""}</td><td class="w1">${E(h.class)}</td>
      <td class="mono">${E(h.surface)}</td><td>${E(h.idea)}${h.note?`<div class="${h.status==="rejected"?"mut":""}" style="margin-top:3px">→ ${E(h.note)}</div>`:""}</td>
      <td class="w1 mut">${E(h.agent||"")}</td><td class="num w1 dim">${ago(h.updated)}</td></tr>`).join("")}</tbody></table>`
-     :`<div class="empty">${H.length?"Nothing in this filter.":"No test plan yet. The recon-agent adds ideas from its app profiles; the xss-agent adds and closes them as it tests."}</div>`}`;
+     :`<div class="empty">${H.length?"Nothing in this filter.":"No test plan yet. The recon-agent adds ideas from its app profiles; the specialist agents (xss, rce, access-control, ssrf) add and close them as they test."}</div>`}`;
   $("#hseg").onclick=e=>{const b=e.target.closest("[data-h]");if(b){S.hpf=b.dataset.h;fPlan()}};
   $("#fbody").querySelectorAll("[data-fid]").forEach(a=>a.onclick=ev=>{ev.preventDefault();openFinding(a.dataset.fid)});
 }
@@ -723,12 +831,15 @@ async function openFinding(id){
     ["Status",E(k.status||"lead")],["Program",E(k.program)],["Target",`<span class="mono">${E(k.target)}</span>`],
     ["URL",safeUrl(k.url)?`<a class="mono" href="${E(k.url)}" target="_blank" rel="noopener noreferrer">${E(k.url)}</a>`:`<span class="mono">${E(k.url)}</span>`],
     ["Class",E(k.class)],["OWASP",E(k.owasp)],["CVSS",`<span class="mono">${E(k.cvss)}</span>`],["Recorded",E(when)]];
-  const known=["id","title","severity","score","status","program","target","url","class","owasp","cvss","ts","notes","evidence","c2_program","evidence_ok"];
+  const known=["id","title","severity","score","status","program","target","url","class","owasp","cvss","ts","notes","evidence","c2_program","evidence_ok","shots"];
   const extra=Object.keys(k).filter(x=>!known.includes(x)&&k[x]!==""&&k[x]!==null);
   openDrawer(`<span class="mono dim">${E(k.id)}</span>`,`<div style="font-size:15px;font-weight:600;margin-bottom:16px">${E(k.title)}</div>
    <div class="kv">${F.filter(([l,v])=>v&&!/^<span[^>]*><\/span>$/.test(v)).map(([l,v])=>`<span>${l}</span><span>${v}</span>`).join("")}
    ${extra.map(x=>`<span>${E(x)}</span><span>${E(typeof k[x]==="object"?JSON.stringify(k[x]):k[x])}</span>`).join("")}</div>
    ${k.evidence?`<h3>Evidence</h3>${k.evidence_ok?`<div class="dim mono" style="margin-bottom:6px">${E(k.evidence)}</div><pre id="evb">Loading…</pre>`:`<pre>${E(k.evidence)}</pre>`}`:""}
+   ${k.impact?`<div class="note" style="border-left-color:${k.impact==="UPGRADED"?"var(--ok)":"var(--line2)"}"><b>Impact pass: ${E(k.impact)}</b>${k.impact_severity?` → ${E(k.impact_severity)}`:""}${k.impact_with?` · with ${E(k.impact_with)}`:""}<div class="mut">${E(k.impact_note||"")}</div></div>`:""}
+   ${k.report&&/^findings\/reports\//.test(k.report)?`<div class="note" style="border-left-color:var(--acc)">Report written: <a href="#/myreports" data-myrep="${E(k.report.replace(/^findings\/reports\//,""))}">open / edit it in My reports →</a></div>`:k.triage==="SUBMIT"?'<div class="note">Triager says SUBMIT; no report yet (the harness spawns the reporter-agent).</div>':""}
+   ${(k.shots||[]).length?`<h3>Screenshots <span class="c">${k.shots.length}</span></h3><div class="shots">${k.shots.map(s=>`<div class="sh"><a href="/proof/${E(encodeURI(s))}" target="_blank" rel="noopener"><img loading="lazy" src="/proof/${E(encodeURI(s))}" alt=""></a><div class="dim mono" style="font-size:11px;padding:4px 6px">${E(s.split("/").slice(2).join("/"))}</div></div>`).join("")}</div>`:""}
    ${k.notes?`<h3>Notes</h3><pre>${E(k.notes)}</pre>`:""}`);
   if(k.evidence_ok){try{const r=await api("/api/file?path="+encodeURIComponent(k.evidence));$("#evb").textContent=r.text}catch(e){$("#evb").textContent="(cannot read)"}}
 }
@@ -790,6 +901,8 @@ function pHead(){
     .map(([k,l,n])=>`<a href="#" data-t="${k}" class="${S.ptab===k?"on":""}">${l}${n!==""?`<span class="k">${n}</span>`:""}</a>`).join("");
 }
 function pClick(e){
+  const rs=e.target.closest("[data-rs]");if(rs){e.preventDefault();S.rsec=rs.dataset.rs;vReport();window.scrollTo(0,0);return}
+  const ra=e.target.closest("[data-ra]");if(ra){e.preventDefault();S.rapex=ra.dataset.ra;vReport();return}
   const h=e.target.closest("[data-h]");if(h&&!e.target.closest("a")){$$("#pbody tr.sel").forEach(x=>x.classList.remove("sel"));if(h.tagName==="TR")h.classList.add("sel");return openHost(h.dataset.h)}
   const t=e.target.closest("[data-tech]");if(t){S.hf.tech=t.dataset.tech;S.hf.live=false;location.hash="#/recon/"+encodeURIComponent(S.slug)+"/hosts";return}
   const k=e.target.closest("[data-kind]");if(k){e.preventDefault();S.intel.kind=k.dataset.kind;vIntel();return}
@@ -812,77 +925,84 @@ function phaseState(apex){
   const st={};S.pd.events.filter(e=>e.apex===apex&&(e.kind==="phase"||e.kind==="warn")).slice().reverse().forEach(e=>{
     const m=e.msg.match(/^phase (\w+) (started|done|failed|aborted)/);if(m)st[m[1]]={s:m[2],ts:e.ts};
     if(e.msg==="full-recon complete")st.report={s:"done",ts:e.ts}});return st}
+/* report navigation: one apex at a time, one section at a time, grouped side menu */
+const RSEC=[
+  ["Summary",[["overview","Overview",null]]],
+  ["Look first",[["top","Priority hosts","profile"],["exposures","Exposures & takeovers","wellknown"],["changes","What changed","profile"]]],
+  ["Agent hand-offs",[["xss","XSS targets","profile"],["ssrf","SSRF targets","profile"],["authz","Access-control targets","profile"],["rce","RCE targets","profile"]]],
+  ["Intel",[["intel","Internet scans","intel"],["auth","Behind login","auth"],["deep","Deep recon","deep"]]],
+  ["Attack surface",[["shots","Screenshots","shots"],["tech","Technology","http"],["subs","All subdomains","passive"]]],
+  ["Process",[["pipeline","Pipeline","report"],["coverage","Methodology coverage",null]]]];
+const RLBL=Object.fromEntries(RPH.map(r=>[r[0],r[1]]));
+const artTxt=(t,mode)=>typeof t==="string"&&t.trim()?mdLite((mode==="h2"&&t.indexOf("## ")>=0?t.slice(t.indexOf("## ")):t.split("\n").filter(l=>!/^# /.test(l)).join("\n")).trim()):"";
+function rStepper(a,ps){
+  const cur=a.state==="running"?a.phase:null,done=RPH.filter(([k])=>ps[k]?.s==="done").length;
+  return `<div class="stp">${RPH.map(([k,l])=>{const s=ps[k]?.s,c=k===cur||s==="started"?"run":s==="done"?"ok":s==="failed"||s==="aborted"?"bad":"";
+    return `<i class="${c}" title="${E(l)}: ${s||"not run"}"></i>`}).join("")}<span class="mut">${a.state==="running"?`phase <b>${E(RLBL[cur]||cur||"starting")}</b> · `:""}${done}/${RPH.length} phases done</span></div>`}
 async function vReport(){
   const d=S.pd,p=d.program;
   if(!d.apexes.length){$("#pbody").innerHTML=`<div class="doc"><div class="empty">No recon for ${E(p.name)} yet. Ask the harness to "run full recon on &lt;apex&gt;" — this page fills in live as each phase finishes.</div></div>`;return}
-  const arts={};await Promise.all(d.apexes.flatMap(a=>["diff","wellknown","takeovers","deep","intel","auth","xss_targets","rce_targets","quality"].map(async k=>{if((a.artifact_kinds||{})[k]>0){try{arts[a.apex+"|"+k]=await apiAny(`/api/p/${encodeURIComponent(S.slug)}/a/${encodeURIComponent(a.apex)}/${k}`)}catch(e){}}})));
-  const K=Object.keys(d.steps);
-  const html=d.apexes.map(a=>{
-    const c=a.counts||{},ak=a.artifact_kinds||{},ps=phaseState(a.apex),H=d.hosts.filter(h=>h.apex===a.apex),live=H.filter(h=>h.alive);
-    const val=k=>k.startsWith("@")?ak[k.slice(1)]:k==="live"?(c.live||c.alive):c[k];
-    const top=H.filter(h=>["must-see","high"].includes(tierOf(h))).sort((x,y)=>TIERS.indexOf(tierOf(x))-TIERS.indexOf(tierOf(y))||(y.auto_score||0)-(x.auto_score||0));
-    const shots=live.filter(h=>h.shot).sort((x,y)=>TIERS.indexOf(tierOf(x))-TIERS.indexOf(tierOf(y))||x.hkey.localeCompare(y.hkey));
-    const stack={};live.forEach(h=>h.tech.forEach(t=>stack[t]=(stack[t]||0)+1));
-    const wk=arts[a.apex+"|wellknown"]||[],to=arts[a.apex+"|takeovers"]||[],diff=arts[a.apex+"|diff"];
-    const running=a.state==="running";
-    return `<section class="doc">
-     <div class="ph"><h1>${E(a.apex)}</h1><span class="mut">${running?`<span class="dot running"></span>recon running — phase <b>${E(a.phase)}</b>`:`last updated ${ago(a.updated)}`}${a.started?` · started ${E(a.started)}`:""}</span></div>
-     <p class="lead">${[c.passive!=null&&`<b>${c.passive}</b> subdomains found`,c.resolved!=null&&`<b>${c.resolved}</b> resolve`,`<b>${live.length}</b> serve HTTP`,
-       c.shots&&`<b>${c.shots}</b> screenshotted`,top.length&&`<b class="hi">${top.length}</b> worth looking at first`,
-       ak.wellknown&&`<b class="hi">${ak.wellknown}</b> exposed files`,c.takeovers&&`<b class="hi">${c.takeovers}</b> takeover candidates`,
-       c.nuclei&&`<b>${c.nuclei}</b> nuclei signals`,c.urls&&`<b>${c.urls}</b> URLs`,c.js_endpoints&&`<b>${c.js_endpoints}</b> JS endpoints`].filter(Boolean).join(" · ")}.</p>
-
-     ${(()=>{const q=arts[a.apex+"|quality"];if(!q||!q.grade)return"";const bl=(q.checks||[]).filter(x=>x.level==="block"),wa=(q.checks||[]).filter(x=>x.level==="warn");
-       return `<div class="qbox g${E(q.grade)}"><b>Recon quality: ${E(q.grade)}</b> <span class="mut">${q.blockers} blocker${q.blockers===1?"":"s"} · ${q.warnings} warning${q.warnings===1?"":"s"}${q.sources&&Object.keys(q.sources).length?" · sources: "+Object.entries(q.sources).map(([k,v])=>`${E(k)} ${v}`).join(", "):""}</span>
-         ${bl.concat(wa).map(x=>`<div class="${x.level==="block"?"err":"mut"}">${x.level==="block"?"✗":"!"} ${E(x.msg)}${x.fix?` <span class="dim">— ${E(x.fix)}</span>`:""}</div>`).join("")}</div>`})()}
-     <h2>Pipeline</h2>
-     <table><thead><tr><th>Phase</th><th>Status</th><th class="num">Result</th><th></th><th class="num">When</th></tr></thead><tbody>${RPH.map(([k,l,ck,unit])=>{
-       const s=ps[k],v=ck?val(ck):null,cls=!s?"dim":s.s==="done"?"ok":s.s==="started"?"":"err";
-       return `<tr><td>${E(l)}</td><td class="w1 ${cls}">${s?{done:"done",started:"running…",failed:"failed",aborted:"aborted"}[s.s]:"not run"}</td>
-        <td class="num w1">${v!=null&&v!==undefined?`<b>${v}</b>`:'<span class="dim">—</span>'}</td><td class="mut">${v!=null?E(unit):""}</td><td class="num w1 dim">${s?ago(s.ts):""}</td></tr>`}).join("")}</tbody></table>
-
-     ${diff&&typeof diff==="string"&&!/no changes|baseline/.test(diff)?`<h2>What changed since the last run</h2><pre>${E(diff.split("\n").slice(2).join("\n"))}</pre>`:""}
-
-     <h2>Look at these first</h2>
-     ${top.length?`<table><thead><tr><th>Priority</th><th>Host</th><th class="num">HTTP</th><th>Why</th></tr></thead><tbody>${top.map(h=>`<tr class="r" data-h="${E(h.hkey)}"><td class="w1">${tierHtml(tierOf(h))}</td>
+  if(!d.apexes.some(a=>a.apex===S.rapex))S.rapex=(d.apexes.find(a=>a.state==="running")||d.apexes.slice().sort((x,y)=>String(y.updated).localeCompare(String(x.updated)))[0]).apex;
+  const a=d.apexes.find(x=>x.apex===S.rapex),ak=a.artifact_kinds||{},c=a.counts||{},ps=phaseState(a.apex);
+  const arts={};await Promise.all(["diff","wellknown","takeovers","deep","intel","auth","xss_targets","rce_targets","authz_targets","ssrf_targets","quality"].map(async k=>{
+    if(ak[k]>0){try{arts[k]=await apiAny(`/api/p/${encodeURIComponent(S.slug)}/a/${encodeURIComponent(a.apex)}/${k}`)}catch(e){}}}));
+  const H=d.hosts.filter(h=>h.apex===a.apex),live=H.filter(h=>h.alive),running=a.state==="running",K=Object.keys(d.steps);
+  const val=k=>k.startsWith("@")?ak[k.slice(1)]:k==="live"?(c.live||c.alive):c[k];
+  const top=H.filter(h=>["must-see","high"].includes(tierOf(h))).sort((x,y)=>TIERS.indexOf(tierOf(x))-TIERS.indexOf(tierOf(y))||(y.auto_score||0)-(x.auto_score||0));
+  const shots=live.filter(h=>h.shot).sort((x,y)=>TIERS.indexOf(tierOf(x))-TIERS.indexOf(tierOf(y))||x.hkey.localeCompare(y.hkey));
+  const stack={};live.forEach(h=>h.tech.forEach(t=>stack[t]=(stack[t]||0)+1));
+  const wk=arts.wellknown||[],to=arts.takeovers||[],diff=typeof arts.diff==="string"&&!/no changes|baseline/.test(arts.diff)?arts.diff:"";
+  const q=arts.quality&&arts.quality.grade?arts.quality:null;
+  const lines=t=>typeof t==="string"?t.split("\n").filter(l=>l.startsWith("- ")).length:0;
+  /* count per section ("" = no data yet) */
+  const N={overview:"",top:top.length,exposures:wk.length+to.length,changes:diff?diff.split("\n").filter(l=>/^[+-]/.test(l)).length||"•":0,
+    xss:lines(arts.xss_targets),ssrf:lines(arts.ssrf_targets),authz:lines(arts.authz_targets),rce:lines(arts.rce_targets),
+    intel:lines(arts.intel),auth:lines(arts.auth),deep:lines(arts.deep),shots:shots.length,tech:Object.keys(stack).length,subs:H.length,
+    pipeline:`${RPH.filter(([k])=>ps[k]?.s==="done").length}/${RPH.length}`,coverage:`${Object.values(a.steps).filter(s=>s.state==="done"||s.state==="skipped").length}/${K.length}`};
+  const all=RSEC.flatMap(g=>g[1]);if(!all.some(x=>x[0]===S.rsec))S.rsec="overview";
+  const wait=ph=>{const s=ps[ph]?.s;return s==="started"?`<div class="empty"><span class="dot running"></span>Running now — <b>${E(RLBL[ph]||ph)}</b>. This fills in when the phase finishes.</div>`
+    :!s&&running?`<div class="empty">Waiting — comes from the <b>${E(RLBL[ph]||ph)}</b> phase, which hasn't started yet.</div>`
+    :s==="failed"||s==="aborted"?`<div class="empty err">The ${E(RLBL[ph]||ph)} phase ${s}. Check the recon log.</div>`:`<div class="empty">Nothing here for this target.</div>`};
+  const md=(k,mode,ph)=>{const h=artTxt(arts[k],mode);return h?`<div class="md">${h}</div>`:wait(ph)};
+  const go=(k,l,n)=>`<a href="#" class="card" data-rs="${k}"><span class="n ${n?"":"z"}">${n||0}</span><span>${l}</span></a>`;
+  const R={
+    overview:()=>`<p class="lead">${[c.passive!=null&&`<b>${c.passive}</b> subdomains found`,c.resolved!=null&&`<b>${c.resolved}</b> resolve`,`<b>${live.length}</b> serve HTTP`,
+       c.shots&&`<b>${c.shots}</b> screenshotted`,c.nuclei&&`<b>${c.nuclei}</b> nuclei signals`,c.urls&&`<b>${c.urls}</b> URLs`,c.js_endpoints&&`<b>${c.js_endpoints}</b> JS endpoints`].filter(Boolean).join(" · ")}.</p>
+      ${q?`<div class="qbox g${E(q.grade)}"><b>Recon quality: ${E(q.grade)}</b> <span class="mut">${q.blockers} blocker${q.blockers===1?"":"s"} · ${q.warnings} warning${q.warnings===1?"":"s"}${q.sources&&Object.keys(q.sources).length?" · sources: "+Object.entries(q.sources).map(([k,v])=>`${E(k)} ${v}`).join(", "):""}</span>
+        ${(q.checks||[]).filter(x=>x.level==="block").concat((q.checks||[]).filter(x=>x.level==="warn")).map(x=>`<div class="${x.level==="block"?"err":"mut"}">${x.level==="block"?"✗":"!"} ${E(x.msg)}${x.fix?` <span class="dim">— ${E(x.fix)}</span>`:""}</div>`).join("")}</div>`
+       :running?'<p class="dim">Quality grade comes at the end of the run.</p>':""}
+      <h3>Look first</h3><div class="cards">${go("top","priority hosts",top.length)}${go("exposures","exposures & takeovers",wk.length+to.length)}${go("changes","changes since last run",diff?N.changes:0)}</div>
+      <h3>Ready for the agents</h3><div class="cards">${go("xss","XSS targets",N.xss)}${go("ssrf","SSRF targets",N.ssrf)}${go("authz","access-control targets",N.authz)}${go("rce","RCE targets",N.rce)}</div>
+      <h3>Surface</h3><div class="cards">${go("shots","screenshots",shots.length)}${go("tech","technologies",N.tech)}${go("subs","subdomains",H.length)}${go("intel","intel lines",N.intel)}</div>`,
+    top:()=>top.length?`<table><thead><tr><th>Priority</th><th>Host</th><th class="num">HTTP</th><th>Why</th></tr></thead><tbody>${top.map(h=>`<tr class="r" data-h="${E(h.hkey)}"><td class="w1">${tierHtml(tierOf(h))}</td>
        <td class="w1 mono">${E(h.hkey)}${h.is_new?'<span class="new">new</span>':""}</td><td class="num w1"><span class="${stc(h.status)}">${E(h.status||"—")}</span></td>
        <td>${h.reason?`<span>${E(h.reason)}${h.bugclass?` <span class="dim">(${E(h.bugclass)})</span>`:""}</span>`:`<span class="mut">${E((h.auto_reasons||[]).slice(0,4).join(" · "))}</span>`}</td></tr>`).join("")}</tbody></table>`
-      :'<p class="dim">Nothing ranked must-see or high yet.</p>'}
-
-     ${wk.length||to.length?`<h2>Exposures & takeovers</h2><table><tbody>
-       ${wk.slice().sort((x,y)=>(y.points||0)-(x.points||0)).map(w=>`<tr><td class="w1">${E(WK[w.check]||w.check)}</td><td class="w1 mono">${E(w.url)}</td><td class="mut">${E(w.evidence)}</td></tr>`).join("")}
-       ${to.map(t=>`<tr><td class="w1 err">takeover?</td><td colspan="2" class="mono">${E(t)}</td></tr>`).join("")}</tbody></table>`:""}
-
-     ${typeof arts[a.apex+"|intel"]==="string"&&arts[a.apex+"|intel"].trim()?`<h2>Internet-scan intel <span class="c">Shodan · Censys · urlscan</span></h2>
-       <div class="md">${mdLite(arts[a.apex+"|intel"].split("\n").slice(1).join("\n"))}</div>`:""}
-     ${typeof arts[a.apex+"|xss_targets"]==="string"&&arts[a.apex+"|xss_targets"].trim()?`<h2>XSS targets <span class="c">hosts ranked by XSS surface — the xss-agent's starting list</span></h2>
-       <div class="md">${mdLite((t=>t.slice(Math.max(0,t.indexOf("## "))))(arts[a.apex+"|xss_targets"]))}</div>`:""}
-     ${typeof arts[a.apex+"|rce_targets"]==="string"&&arts[a.apex+"|rce_targets"].trim()?`<h2>RCE targets <span class="c">hosts ranked by code-execution surface — the rce-agent's starting list</span></h2>
-       <div class="md">${mdLite((t=>t.slice(Math.max(0,t.indexOf("## "))))(arts[a.apex+"|rce_targets"]))}</div>`:""}
-     ${typeof arts[a.apex+"|auth"]==="string"&&arts[a.apex+"|auth"].trim()?`<h2>Behind login <span class="c">what each test account can reach</span></h2>
-       <div class="md">${mdLite(arts[a.apex+"|auth"].split("\n").slice(1).join("\n"))}</div>`:""}
-     ${typeof arts[a.apex+"|deep"]==="string"&&arts[a.apex+"|deep"].trim()?`<h2>Deep recon <span class="c">what automation usually misses</span></h2>
-       <div class="md">${mdLite(arts[a.apex+"|deep"].split("\n").slice(1).join("\n"))}</div>`:""}
-
-     <h2>Screenshots <span class="c">${shots.length} of ${live.length} live services</span></h2>
-     ${shots.length?`<div class="shots">${shots.map(h=>`<div class="sh" data-h="${E(h.hkey)}"><img loading="lazy" src="${E(shotUrl(h))}" alt="">
-       <div class="l">${tierHtml(tierOf(h))}<span class="mono">${E(h.hkey)}</span><span class="${stc(h.status)}">${E(h.status||"")}</span></div><div class="mut" style="font-size:12px">${E(h.title)}</div></div>`).join("")}</div>`
-      :'<p class="dim">No screenshots yet (phase 11).</p>'}
-
-     <h2>Technology</h2>
-     <p>${Object.entries(stack).sort((x,y)=>y[1]-x[1]).slice(0,30).map(([t,n])=>`<a href="#" data-tech="${E(t)}">${E(t)}</a> <span class="dim">${n}</span>`).join(" · ")||'<span class="dim">no data</span>'}</p>
-
-     <h2>Methodology coverage</h2>
-     <table><tbody>${K.map(k=>{const s=a.steps[k];return `<tr><td class="w1"><b>${k}</b></td><td class="w1">${E(d.steps[k])}</td>
-       <td class="w1"><span class="cs ${s?E(s.state):"none"}">${s?E(s.state):"not reported"}</span></td><td class="mut">${E(s?.note||"")}</td></tr>`}).join("")}</tbody></table>
-
-     <h2>All subdomains <span class="c">${H.length}</span></h2>
-     <details class="scope"><summary>Show the full list ▾</summary><table style="margin-top:8px"><thead><tr><th>Host</th><th>State</th><th class="num">HTTP</th><th>Title</th><th>IP / CNAME</th></tr></thead><tbody>
+      :live.length?'<div class="empty">Nothing ranked must-see or high yet.</div>':wait("http"),
+    exposures:()=>wk.length||to.length?`<table><tbody>${wk.slice().sort((x,y)=>(y.points||0)-(x.points||0)).map(w=>`<tr><td class="w1">${E(WK[w.check]||w.check)}</td><td class="w1 mono">${E(w.url)}</td><td class="mut">${E(w.evidence)}</td></tr>`).join("")}
+       ${to.map(t=>`<tr><td class="w1 err">takeover?</td><td colspan="2" class="mono">${E(t)}</td></tr>`).join("")}</tbody></table>`:wait(ps.wellknown?"wellknown":"takeover"),
+    changes:()=>diff?`<pre>${E(diff.split("\n").slice(2).join("\n"))}</pre>`:ps.profile?.s==="done"?'<div class="empty">No changes since the last run (or this is the first run).</div>':wait("profile"),
+    xss:()=>md("xss_targets","h2","profile"),ssrf:()=>md("ssrf_targets","h2","profile"),authz:()=>md("authz_targets","h2","profile"),rce:()=>md("rce_targets","h2","profile"),
+    intel:()=>md("intel","","intel"),auth:()=>md("auth","","auth"),deep:()=>md("deep","","deep"),
+    shots:()=>shots.length?`<div class="shots">${shots.map(h=>`<div class="sh" data-h="${E(h.hkey)}"><img loading="lazy" src="${E(shotUrl(h))}" alt="">
+       <div class="l">${tierHtml(tierOf(h))}<span class="mono">${E(h.hkey)}</span><span class="${stc(h.status)}">${E(h.status||"")}</span></div><div class="mut" style="font-size:12px">${E(h.title)}</div></div>`).join("")}</div>`:wait("shots"),
+    tech:()=>Object.keys(stack).length?`<p>${Object.entries(stack).sort((x,y)=>y[1]-x[1]).slice(0,60).map(([t,n])=>`<a href="#" data-tech="${E(t)}">${E(t)}</a> <span class="dim">${n}</span>`).join(" · ")}</p>`:wait("http"),
+    subs:()=>H.length?`<table><thead><tr><th>Host</th><th>State</th><th class="num">HTTP</th><th>Title</th><th>IP / CNAME</th></tr></thead><tbody>
       ${H.slice().sort((x,y)=>(y.alive-x.alive)||x.hkey.localeCompare(y.hkey)).map(h=>`<tr class="r" data-h="${E(h.hkey)}"><td class="w1 mono">${E(h.hkey)}</td>
        <td class="w1 mut">${h.alive?"live":h.flags?.resolves?"resolves, no HTTP":"no DNS"}</td><td class="num w1"><span class="${stc(h.status)}">${E(h.status||"")}</span></td>
-       <td class="clip">${E(h.title)}</td><td class="mono mut clip">${E(h.ip||h.cname)}</td></tr>`).join("")}</tbody></table></details>
-    </section>`}).join("");
-  $("#pbody").innerHTML=html;
+       <td class="clip">${E(h.title)}</td><td class="mono mut clip">${E(h.ip||h.cname)}</td></tr>`).join("")}</tbody></table>`:wait("passive"),
+    pipeline:()=>`<table><thead><tr><th>Phase</th><th>Status</th><th class="num">Result</th><th></th><th class="num">When</th></tr></thead><tbody>${RPH.map(([k,l,ck,unit])=>{
+       const s=ps[k],v=ck?val(ck):null,cls=!s?"dim":s.s==="done"?"ok":s.s==="started"?"":"err";
+       return `<tr><td>${E(l)}</td><td class="w1 ${cls}">${s?{done:"done",started:"running…",failed:"failed",aborted:"aborted"}[s.s]:"not run"}</td>
+        <td class="num w1">${v!=null?`<b>${v}</b>`:'<span class="dim">—</span>'}</td><td class="mut">${v!=null?E(unit):""}</td><td class="num w1 dim">${s?ago(s.ts):""}</td></tr>`}).join("")}</tbody></table>`,
+    coverage:()=>`<table><tbody>${K.map(k=>{const s=a.steps[k];return `<tr><td class="w1"><b>${k}</b></td><td class="w1">${E(d.steps[k])}</td>
+       <td class="w1"><span class="cs ${s?E(s.state):"none"}">${s?E(s.state):"not reported"}</span></td><td class="mut">${E(s?.note||"")}</td></tr>`}).join("")}</tbody></table>`};
+  const lbl=all.find(x=>x[0]===S.rsec)[1];
+  $("#pbody").innerHTML=`${d.apexes.length>1?`<div class="apx">${d.apexes.map(x=>`<a href="#" data-ra="${E(x.apex)}" class="${x.apex===a.apex?"on":""}">${x.state==="running"?'<span class="dot running"></span>':""}<span class="mono">${E(x.apex)}</span></a>`).join("")}</div>`:""}
+   <div class="rhead"><h1 class="mono">${E(a.apex)}</h1><span class="mut">${running?'<span class="dot running"></span>recon running':`last updated ${ago(a.updated)}`}${a.started?` · started ${E(a.started)}`:""}</span></div>
+   ${rStepper(a,ps)}
+   <div class="rlay"><nav class="rnav">${RSEC.map(([g,items])=>`<div class="g">${g}</div>${items.map(([k,l,ph])=>{const n=N[k],st=ph&&ps[ph]?.s;
+      return `<a href="#" data-rs="${k}" class="${S.rsec===k?"on":""}">${st==="started"?'<span class="dot running"></span>':""}${l}${n!==""&&n!=null?`<span class="k ${n?"":"z"}">${n}</span>`:""}</a>`}).join("")}`).join("")}</nav>
+    <section class="doc rmain"><h2 style="margin-top:0">${E(lbl)}</h2>${R[S.rsec]()}</section></div>`;
 }
 
 /* --- hosts --- */
@@ -992,7 +1112,7 @@ function openHost(k){
 async function refreshHost(k){S.psig="";await vProgram();openHost(k)}
 
 /* --- intel --- */
-const AK=[["diff","What changed"],["xss_targets","XSS targets"],["rce_targets","RCE targets"],["auth","Behind login"],["intel","Shodan / Censys / urlscan"],["deep","Deep recon"],["profiles","App profiles"],["wellknown","Exposed files"],["takeovers","Takeover candidates"],["nuclei","Nuclei hits"],
+const AK=[["diff","What changed"],["xss_targets","XSS targets"],["rce_targets","RCE targets"],["authz_targets","Access-control targets"],["ssrf_targets","SSRF targets"],["auth","Behind login"],["intel","Shodan / Censys / urlscan"],["deep","Deep recon"],["profiles","App profiles"],["wellknown","Exposed files"],["takeovers","Takeover candidates"],["nuclei","Nuclei hits"],
   ["js_src","Source code intel"],["cloud_refs","Cloud references"],["interesting_status","401 / 403 / 5xx"],["js_interesting","Interesting JS endpoints"],
   ["js_secrets","JS secrets scan"],["san_new","New names from TLS"],["unresolved","Dead names"],["techniques","Known bugs for this stack"],
   ["params","Parameters"],["buckets","Parameters by bug class"],["summary","Engine summary"]];

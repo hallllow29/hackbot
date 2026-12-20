@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# labs/rce-local/run start|stop — the deliberately vulnerable practice target, in a locked-down rootless container
+# bound to 127.0.0.1:18100 only. Reach it as http://rcelab.localtest.me:18100/ (resolves to 127.0.0.1).
+set -euo pipefail; cd "$(dirname "$0")"
+case "${1:-start}" in
+  start) podman build -q -t hackbot-rcelab . >/dev/null
+         podman rm -f hackbot-rcelab >/dev/null 2>&1 || true
+         podman run -d --name hackbot-rcelab -p 127.0.0.1:18100:8000 --read-only --tmpfs /tmp --cap-drop=ALL \
+           --security-opt no-new-privileges --memory 256m --pids-limit 64 hackbot-rcelab >/dev/null
+         echo "rce-local lab: http://rcelab.localtest.me:18100/" ;;
+  stop)  podman rm -f hackbot-rcelab >/dev/null && echo "rce-local lab stopped" ;;
+esac

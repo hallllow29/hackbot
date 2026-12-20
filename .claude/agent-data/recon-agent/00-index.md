@@ -16,6 +16,7 @@ checklist: work through it, skip only with a written reason.
 | 08 | `08-prioritization-edge.md` | ALWAYS before the hand-off — what to attack first, how to beat other hunters/bots |
 | 10 | `10-underground.md` | after every engine run (read `deep.md` first) and whenever a program feels picked clean — assets and code paths scanners never see |
 | 09 | `09-commands.md` | exact commands with proxy / header / rate flags already wired |
+| 11 | researchers-playbook | Haddix TBHM (recursive 401 discovery, change detection, heat map), Sam Curry's CNAME-chain/employee-portal hunting, Assetnote's internal-DNS mining, Top-10 fingerprints — read once per run; techniques with their original researchers |
 
 ## Pick the playbook by target type
 - **Wildcard (`*.acme.com`)** → 02 → 03 → 04 → 05 → 06 → 08. Add 01 + 07 if the program

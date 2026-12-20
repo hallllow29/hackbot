@@ -11,6 +11,17 @@
 | 07 | known-cves-consoles | a product+version with RCE history, exposed admin/debug consoles |
 | 08 | proof-impact-reporting | BEFORE any escalation: the proof ladder, stop rules, CVSS, report wording |
 | 09 | commands | every tool + one-liner |
+| 10 | frontier-2023-2026 | after the classics: error-based blind SSTI, SOAPwn, WorstFit, Apache confusion, React2Shell, CNEXT, PHP filter chains, file-write tricks, edge appliances, AI/ML surfaces |
+| 11 | file-write-read-to-rce | you have a primitive (file write, file read/LFI, SSRF, SQLi, secret leak) — how it becomes RCE, how to report it without demonstrating |
+| 12 | disclosed-patterns | what real paid RCE reports looked like: features, stacks, payload shapes (mined from the report library) |
+| 13 | researchers-playbook | Successful Errors: error-based & boolean blind SSTI/code-injection pairs (Top-10 2025 #1), SOAPwn, Apache Confusion, WorstFit, Next.js internals — read once per run; techniques with their original researchers |
+
+## Arsenal (offline, never touches a target)
+`bin/rce-gadgets` — `cve <product> [--version]` (CISA KEV + nuclei templates marked DETECT/OOB/EXECUTES) · `nuclei <id> <url>`
+(the safe command) · `ssti <engine>` · `cmdi --avoid '<blocked chars>'` · `deser <java|dotnet|php|python|ruby|node> [lib]`
+· `upload [topic]` · `secrets` (badsecrets: framework keys checked offline) · `search <regex>`.
+Use it at EVERY decision point: product seen → `cve`; engine fingerprinted → `ssti`; characters blocked → `cmdi --avoid`;
+serialized blob → `deser`; upload filter → `upload`. Corpus missing → ask the human to run `bin/rce-corpus` (GitHub only).
 
 ## The order that pays
 1. Exposed consoles / debug surfaces (07) — often unauthenticated, near-zero effort, critical.

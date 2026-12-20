@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""
+recon-ssrf-targets <apex> — recon's hand-off to the ssrf-agent: live hosts ranked by server-side-fetch surface, with
+evidence. Offline: reads findings/recon/<apex>/ only.
+
+Signals per host:
+  - params whose VALUE is a URL (url=https%3A…) — the strongest tell — and URL-ish param names (url, src, callback, webhook,
+    feed, image, avatar, proxy, fetch, preview, import, dest, uri, link, host, domain, endpoint…)
+  - server-side-fetch features in paths: webhooks, import-from-URL, link preview/unfurl/oembed, image proxy/optimizer
+    (/_next/image, imgproxy, thumbor), PDF/screenshot/HTML renderers, feeds/RSS, SSO/SAML metadata, integrations, xmlrpc
+  - products with SSRF history (WordPress xmlrpc/oEmbed proxy, Next.js image/Server Actions, Jira gadgets, Grafana, Ivanti
+    SAML, Exchange, GitLab, Confluence, Solr, WebLogic UDDI, AEM, imgproxy/thumbor, MinIO…)
+  - nuclei hits tagged ssrf / redirect · cloud hosting (metadata = the impact)
+  -> findings/recon/<apex>/ssrf.targets.md + ssrf.targets.jsonl
+"""
+import os, re, sys, json, collections
+from urllib.parse import urlsplit, parse_qsl, unquote
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"): print(__doc__); sys.exit(0)
+APEX = sys.argv[1]; OUT = os.path.join(ROOT, "findings", "recon", APEX)
+if not os.path.isdir(OUT): sys.exit(f"recon-ssrf-targets: no recon at {OUT}")
+def jl(n):
+    f = os.path.join(OUT, n); out = []
+    if os.path.exists(f):
+        for l in open(f, encoding="utf-8", errors="replace"):
+            try: out.append(json.loads(l))
+            except ValueError: pass
+    return out
+def lines(n):
+    f = os.path.join(OUT, n)
+    return [l.strip() for l in open(f, encoding="utf-8", errors="replace") if l.strip()] if os.path.exists(f) else []
+host = lambda u: (urlsplit(u if "://" in u else "http://" + u).hostname or "").lower()
+
+PRODUCTS = [(r"wordpress", 4, "WordPress — xmlrpc pingback.ping / oEmbed proxy (/wp-json/oembed/1.0/proxy) fetch URLs"),
+            (r"next\.?js", 5, "Next.js — /_next/image optimizer, Server Actions Host-header SSRF (CVE-2024-34351, <14.1.1)"),
+            (r"jira", 6, "Jira — gadgets makeRequest / plugin SSRF history"), (r"confluence", 4, "Confluence — widget connector / import SSRF history"),
+            (r"grafana", 5, "Grafana — avatar / datasource proxy SSRF history"), (r"ivanti|pulse secure", 7, "Ivanti — SAML component SSRF (CVE-2024-21893)"),
+            (r"exchange|owa", 7, "Exchange — ProxyLogon/ProxyShell SSRF class"), (r"gitlab", 5, "GitLab — import from URL / webhooks / integrations"),
+            (r"solr", 5, "Solr — shards / stream / config SSRF"), (r"weblogic", 6, "WebLogic — UDDI SearchPublicRegistries SSRF"),
+            (r"\baem\b|adobe experience", 6, "AEM — SSRF-prone servlets (Opensocial proxy, SalesforceSecretServlet…)"),
+            (r"imgproxy|thumbor", 7, "image proxy — fetches arbitrary URLs by design"), (r"minio", 4, "MinIO — bucket notification/endpoint SSRF"),
+            (r"zimbra", 6, "Zimbra — ProxyServlet SSRF history"), (r"sharepoint", 4, "SharePoint — SSRF via web parts/BDC history"),
+            (r"liferay", 4, "Liferay — SSRF via OpenSocial/feeds"), (r"jenkins", 4, "Jenkins — plugin SSRF (credentials/test connection)"),
+            (r"citrix|netscaler", 5, "Citrix — SSRF-class CVEs"), (r"kibana|elastic", 3, "Kibana — SSRF in timelion/maps history"),
+            (r"apache airflow|superset|metabase|redash", 5, "BI/data tool — connection tests fetch URLs by design")]
+CLOUD = re.compile(r"amazon|aws|cloudfront|elastic beanstalk|google cloud|gcp|app engine|azure|digitalocean|alibaba|oracle cloud|heroku", re.I)
+PARAM = re.compile(r"^(url|uri|u|link|href|src|source|dest|destination|redirect|redirect_?uri|return_?url|callback|callback_?url|webhook|"
+                   r"hook|feed|rss|atom|image|image_?url|img|avatar|avatar_?url|icon|logo|photo|picture|thumb|proxy|fetch|load|preview|"
+                   r"import|import_?url|file_?url|download|endpoint|api|server|host|domain|site|target|remote|path|page|html|pdf|doc|"
+                   r"document|template_?url|xml|wsdl|metadata_?url|jwks_?uri|openid|issuer|origin|ref|out|to|next|continue)$", re.I)
+FEATURE = re.compile(r"(webhooks?|import|preview|unfurl|oembed|embed|proxy|fetch|pdf|render|screenshot|snapshot|thumbnail|thumb|"
+                     r"image|img|avatar|feed|rss|atom|integration|connector|saml|metadata|sso|xmlrpc|_next/image|unsafe|crawl|"
+                     r"scrape|download|export|convert|validate-url|check-url|link|url|callback|notify|ping)", re.I)
+URLVAL = re.compile(r"^(https?|ftp|file|gopher|dict)(:|%3a)//|^//[a-z0-9]|^(https?)%3a%2f%2f", re.I)
+
+H = collections.defaultdict(lambda: {"reasons": [], "score": 0, "params": collections.Counter(), "urlvals": [], "features": set(), "title": "", "tech": "", "cloud": ""})
+live = set()
+for r in jl("http.jsonl"):
+    h = host(r.get("url") or "")
+    if not h: continue
+    live.add(h); d = H[h]
+    tech = " ".join(r.get("tech") or []) if isinstance(r.get("tech"), list) else str(r.get("tech") or "")
+    d["tech"] = tech[:160]; d["title"] = (r.get("title") or "")[:70]
+    blob = f"{tech} {r.get('webserver') or ''} {r.get('title') or ''} {r.get('cdn_name') or ''}".lower()
+    for rx, pts, why in PRODUCTS:
+        if re.search(rx, blob): d["score"] += pts; d["reasons"].append(why)
+    m = CLOUD.search(blob)
+    if m: d["cloud"] = m.group(0)
+for n in jl("nuclei.jsonl"):
+    info = n.get("info") or {}; tags = " ".join(info.get("tags") or []) if isinstance(info.get("tags"), list) else str(info.get("tags") or "")
+    h = host(n.get("matched-at") or n.get("host") or "")
+    if h in live and re.search(r"ssrf|oast|interactsh|redirect", tags + " " + str(n.get("template-id", "")), re.I):
+        H[h]["score"] += 10 if "ssrf" in tags else 3; H[h]["reasons"].append(f"nuclei: {n.get('template-id')} ({info.get('severity')})")
+urls = set(lines("urls.txt")) | set(lines("urls.crawl.txt")) | set(lines("buckets/ssrf.txt")) | set(lines("buckets/redirect.txt"))
+for f in os.listdir(OUT):
+    if f.startswith("urls.auth.") and f.endswith(".txt"): urls |= set(lines(f))
+for u in urls:
+    h = host(u)
+    if h not in live: continue
+    s = urlsplit(u)
+    for k, v in parse_qsl(s.query, keep_blank_values=True):
+        if URLVAL.search(v) or URLVAL.search(unquote(v)):
+            H[h]["params"][k] += 3
+            if len(H[h]["urlvals"]) < 6: H[h]["urlvals"].append(f"{s.path}?{k}={v[:60]}")
+        elif PARAM.match(k): H[h]["params"][k] += 1
+    m = FEATURE.search(s.path)
+    if m: H[h]["features"].add(m.group(1).lower())
+for u in lines("js.src.routes.txt") + lines("js.src.endpoints.txt") + lines("js.endpoints.interesting.txt"):
+    m = FEATURE.search(u); h = host(u) if "://" in u else ""
+    if m and h in live: H[h]["features"].add(m.group(1).lower())
+
+rows = []
+for h, d in H.items():
+    if h not in live: continue
+    sc = d["score"] + min(len(d["urlvals"]), 4) * 6 + min(len(d["params"]), 8) * 2 + min(len(d["features"]), 6) * 2
+    if sc == 0: continue
+    if d["cloud"]: sc += 2
+    rs = list(dict.fromkeys(d["reasons"]))
+    if d["urlvals"]: rs.insert(0, "params carrying URLs: " + " · ".join(d["urlvals"][:4]))
+    if d["params"]: rs.append("URL-ish params: " + ", ".join(k for k, _ in d["params"].most_common(10)))
+    if d["features"]: rs.append("server-side-fetch features: " + ", ".join(sorted(d["features"])[:10]))
+    if d["cloud"]: rs.append(f"hosted on {d['cloud']} — metadata service is the impact")
+    rows.append({"host": h, "score": sc, "title": d["title"], "tech": d["tech"], "reasons": rs, "cloud": d["cloud"],
+                 "params": [k for k, _ in d["params"].most_common(15)], "url_values": d["urlvals"], "features": sorted(d["features"])})
+rows.sort(key=lambda r: -r["score"])
+with open(os.path.join(OUT, "ssrf.targets.jsonl"), "w") as f:
+    for r in rows: f.write(json.dumps(r) + "\n")
+L = [f"# SSRF targets — {APEX}", "", f"{len(rows)} live hosts with server-side-fetch surface, ranked. Offline evidence — nothing confirmed.", ""]
+for i, r in enumerate(rows[:40], 1):
+    L.append(f"## {i}. {r['host']}  (score {r['score']})" + (f" — {r['title']}" if r["title"] else ""))
+    L += [f"- {x}" for x in r["reasons"]]
+    if r["tech"]: L.append(f"- tech: {r['tech']}")
+    L.append("")
+open(os.path.join(OUT, "ssrf.targets.md"), "w").write("\n".join(L))
+print(f"[recon-ssrf-targets] {APEX}: {len(rows)} hosts with SSRF surface -> findings/recon/{APEX}/ssrf.targets.md" + (f" (top: {rows[0]['host']})" if rows else ""))

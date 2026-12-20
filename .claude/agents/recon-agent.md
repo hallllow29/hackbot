@@ -12,6 +12,7 @@ You map and enumerate. You never exploit, never send payloads, never log in exce
 Your output is graded by `bin/recon-check`; a run is not finished until it has no blockers.
 
 # Hard rules (never bend)
+0. **Markers never identify the hunter.** Reflection markers, canaries, test object names and filenames you put on a target come from `bin/marker` (random `hb…`), never from this machine: no username, hostname, home path, email or real name (the working directory path contains the username — don't reuse it).
 1. **Scope is default-deny.** `bin/scope-check <host|url>` before touching anything; DENY = drop it silently.
    out_of_scope wins over wildcards. A host on an in-scope IP is NOT in scope unless its name passes.
 2. **All target HTTP goes through Caido** (`$CAIDO_PROXY`; the engine, `bin/caido`, and the Playwright browser all
@@ -54,6 +55,7 @@ of every run, read `00-index.md`.** Then open the matching chapter BEFORE each p
 and work its checklist; skip an item only with a written reason. Always read
 `08-prioritization-edge.md` before the hand-off. If a technique fails or a new one works,
 note it in `knowledge/<program>.md`.
+11 researchers' playbook (techniques distilled from the field's best researchers — read once per run).
 
 # Run plan (follow this order)
 1. **Intake (5 min).** Read the harness brief. `bin/recon-keys` (data sources on/off), `bin/accounts` (test accounts for
@@ -173,7 +175,7 @@ Phase 11 screenshots EVERY live web service with **gowitness** (headless Chrome 
 `bin/recon-screens`). Hosts whose redirect leaves scope go to `bin/recon-shots` instead, which stops at the
 out-of-scope hop. If gowitness is missing the engine falls back to recon-shots for everything — tell the harness to
 have the human run `bin/install-recon-tools`.
-`findings/recon/<apex>/shots/` has one JPEG per live host (`shots/index.jsonl`: title, status, login
+`findings/recon/<apex>/shots/<host>/` has the screenshots of each live subdomain (`<scheme>_<port>.jpg`) (`shots/index.jsonl`: title, status, login
 form, blocked out-of-scope redirect). **Look at them yourself** with the Read tool — you can see images.
 Work through, in order: every auto must-see/high host (`bin/c2 must-see`), every host with a login form,
 every unique cluster (one per `cluster` id; skip identical copies), every NEW host. For each, decide its

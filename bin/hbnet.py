@@ -11,6 +11,16 @@ SCOPE = os.path.join(HERE, "bin", "scope-check")
 PROXY = os.environ.get("CAIDO_PROXY", "")
 RPS = max(0.1, float(os.environ.get("HACKBOT_RPS", "2") or 2))
 BB = os.environ.get("HACKBOT_BB_HEADER", "")
+def _bb_for_active():
+    """the BB header belongs to one program (HACKBOT_BB_HEADER_FOR): never send it while another program is active"""
+    want = os.environ.get("HACKBOT_BB_HEADER_FOR", "")
+    if not want: return True
+    try:
+        for l in open(os.path.join(HERE, "scope.yaml"), errors="replace"):
+            if l.startswith("program:"): return want in l
+    except OSError: pass
+    return False
+if BB and not _bb_for_active(): BB = ""
 UA = os.environ.get("HACKBOT_UA", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
 _scope, _lock, _last = {}, threading.Lock(), [0.0]
 
@@ -28,6 +38,17 @@ def allowed(hosts):
         ok = {l.split()[1] for l in r.stdout.splitlines() if l.startswith("ALLOW")}
         for h in hosts: _scope[h] = h in ok
     return {h for h, v in _scope.items() if v}
+
+
+_SC = {}
+def path_ok(url):
+    """out_of_scope PATH rules (e.g. '*/arcgis/*') need the whole URL, not just the host"""
+    if "m" not in _SC:
+        import importlib.util, importlib.machinery
+        l = importlib.machinery.SourceFileLoader("hb_scope_check", SCOPE)
+        sp = importlib.util.spec_from_loader("hb_scope_check", l); m = importlib.util.module_from_spec(sp); l.exec_module(m)
+        _SC["m"] = m; _SC["out"] = m.load_scope(os.path.join(HERE, "scope.yaml"))[1]
+    return _SC["m"].path_hit(url, _SC["out"]) is None
 
 
 def host_ok(h):
@@ -77,6 +98,31 @@ def set_account(name):
     ACCOUNT = a
 
 
+
+# Program limit "stop_on_500: true" (scope.yaml limits): the program is alerted on every HTTP 500. After the first 500
+# on an endpoint (host + path) every later request to it is refused here, across runs, until the human clears
+# findings/stop500.txt. Tools see status 0 and a STOP500 line on stderr.
+STOP500 = os.path.join(HERE, "findings", "stop500.txt")
+def _stop_on_500():
+    try:
+        lim = False
+        for l in open(os.path.join(HERE, "scope.yaml"), errors="replace"):
+            if l.startswith("limits:"): lim = True; continue
+            if lim and l[:1] not in (" ", "\t", "#", "\n"): lim = False
+            if lim and l.split("#")[0].strip().replace(" ", "") == "stop_on_500:true": return True
+    except OSError: pass
+    return False
+_S500 = _stop_on_500()
+def _ep(url):
+    u = urllib.parse.urlsplit(url); return f"{(u.hostname or '').lower()}{u.path or '/'}"
+def _stopped(url):
+    try: return _ep(url) in {l.split("\t")[0].strip() for l in open(STOP500)}
+    except OSError: return False
+def _record500(url, method):
+    os.makedirs(os.path.dirname(STOP500), exist_ok=True)
+    with open(STOP500, "a") as fh: fh.write(f"{_ep(url)}\t{method}\t{time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+    print(f"STOP500 {method} {_ep(url)} returned 500: the program is alerted on 500s. Endpoint now blocked; tell the human.", file=sys.stderr)
+
 def get(url, max_bytes=2_000_000, timeout=15, headers=None):
     """-> (status, headers_dict_lower, body_bytes) ; status 0 on network error; None if out of scope"""
     return request("GET", url, None, max_bytes, timeout, headers)
@@ -86,7 +132,9 @@ def request(method, url, data=None, max_bytes=2_000_000, timeout=15, headers=Non
     """any method; data = bytes/str body. Same guarantees as get(). -> (status, headers_lower, body) | None"""
     need_proxy()
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    if not host_ok(host): return None
+    if not host_ok(host) or not path_ok(url): return None
+    if _S500 and _stopped(url):
+        print(f"STOP500 refused {method} {_ep(url)}: it returned 500 before (findings/stop500.txt)", file=sys.stderr); return 0, {}, b""
     h = {"User-Agent": UA, "Accept": "*/*"}
     if ":" in BB: k, v = BB.split(":", 1); h[k.strip()] = v.strip()
     if ACCOUNT and ACCOUNT["_match"](ACCOUNT, host):
@@ -100,6 +148,7 @@ def request(method, url, data=None, max_bytes=2_000_000, timeout=15, headers=Non
     except urllib.error.HTTPError as e:
         try: body = e.read(max_bytes)
         except Exception: body = b""
+        if _S500 and e.code == 500: _record500(url, method)
         return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, body
     except Exception:
         return 0, {}, b""

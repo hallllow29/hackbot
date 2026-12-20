@@ -13,6 +13,7 @@ services:
       - "127.0.0.1:${HACKBOT_C2_PORT:-5000}:5000"    # localhost only — never exposed to the LAN
     environment:
       HACKBOT_C2_BIND: "0.0.0.0"                     # inside the container; the port is published on 127.0.0.1 only
+      HACKBOT_IDENTITY: "${HACKBOT_IDENTITY:-}"      # local username/hostname/home (+ HACKBOT_PRIVATE_TERMS) so report lint can flag them
     volumes:
       - ../bin:/hackbot/bin:ro
       - ../scope.yaml:/hackbot/scope.yaml:ro
@@ -22,7 +23,8 @@ services:
       - ../.claude/skills:/hackbot/.claude/skills:ro         # skill descriptions
       - ../findings:/hackbot/findings:ro             # KB, candidates, reports, recon, screenshots: read-only
       - ../knowledge/reports:/hackbot/knowledge/reports:ro   # report library (bin/reports): read-only
-      - ../findings/c2:/hackbot/findings/c2:rw       # the only writable path: mission-control DB + token + spool
+      - ../findings/c2:/hackbot/findings/c2:rw       # writable: mission-control DB + token + spool
+      - ../findings/reports:/hackbot/findings/reports:rw   # writable: your submission reports (edited on the My reports page; old versions kept in .history/)
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
